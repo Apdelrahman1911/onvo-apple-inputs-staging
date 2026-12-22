@@ -1,0 +1,71 @@
+# Manual one-time staging workflow: harvests Xcode SDK + XcodeSystemResources.pkg,
+# encrypts to ci/apple-linux/age-recipient.txt, and pushes ONLY ciphertext to a PRIVATE
+# GHCR package (verified private before & after upload).
+#
+# Never runs on push or pull_request — workflow_dispatch ONLY.
+name: Stage Encrypted Apple Inputs (One-Time)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ghcr_repository:
+        description: Private GHCR repository (lowercase)
+        required: false
+        default: ghcr.io/apdelrahman1911/onvo-apple-inputs-vault
+      runner:
+        description: macOS runner image for one-time harvest
+        required: false
+        default: macos-26
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  stage:
+    name: Harvest & encrypt Apple inputs to private GHCR
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install age v1.4.0, oras v1.4.0, and zstd
+        run: |
+          set -euo pipefail
+          source scripts/ci/apple-linux/tools.lock
+          mkdir -p "$RUNNER_TEMP/tools/bin"
+          arch=$(uname -m)
+          age_arch=$([[ "$arch" == "arm64" ]] && echo arm64 || echo amd64)
+          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-darwin-${age_arch}.tar.gz" -o "$RUNNER_TEMP/age.tgz"
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP/tools" age/age
+          install -m 755 "$RUNNER_TEMP/tools/age/age" "$RUNNER_TEMP/tools/bin/age"
+          curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_darwin_${age_arch}.tar.gz" -o "$RUNNER_TEMP/oras.tgz"
+          tar -xzf "$RUNNER_TEMP/oras.tgz" -C "$RUNNER_TEMP/tools/bin" oras
+          chmod 755 "$RUNNER_TEMP/tools/bin/oras"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          if ! command -v zstd >/dev/null 2>&1; then
+            brew install zstd
+          fi
+
+      - name: Harvest slim Xcode SDK & XcodeSystemResources.pkg
+        run: |
+          set -euo pipefail
+          ls -ld /Applications/Xcode*.app || true
+          bash scripts/ci/apple-linux/harvest-xcode-inputs.sh "$RUNNER_TEMP/harvested"
+
+      - name: Encrypt & publish to private GHCR
+        env:
+          # When running on Apdelrahman1911/onvo-mobile, github.token already has packages:write
+          # for ghcr.io/apdelrahman1911/*; fall back to APPLE_INPUTS_GHCR_TOKEN otherwise.
+          GH_TOKEN: ${{ github.repository_owner == 'Apdelrahman1911' && github.token || secrets.APPLE_INPUTS_GHCR_TOKEN }}
+          GHCR_REPO: ${{ inputs.ghcr_repository || 'ghcr.io/apdelrahman1911/onvo-apple-inputs-vault' }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/apple-linux/publish-apple-inputs.sh "$RUNNER_TEMP/harvested" "$GHCR_REPO"
+
+      - name: Scrub harvested files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/harvested" "$RUNNER_TEMP/age.tgz" "$RUNNER_TEMP/oras.tgz"
