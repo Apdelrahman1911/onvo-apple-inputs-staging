@@ -83,22 +83,35 @@ jobs:
           targets: ""
           simulator: ${{ inputs.build_only != 'true' && 'true' || 'false' }}
           app: "true"
-          swap-gib: "8"
+          swap-gib: "2"
           age-identity: ${{ secrets.APPLE_INPUTS_AGE_IDENTITY }}
           ghcr-token: ${{ secrets.APPLE_INPUTS_GHCR_TOKEN || github.token }}
 
       - name: Install librsvg2-bin for build-time SVG asset rasterization
         run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin python3-pil
 
+      - name: Reclaim extra disk space for x86sim runtime on single-disk runners
+        if: inputs.build_only != 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /opt/hostedtoolcache /usr/lib/jvm /var/lib/docker /usr/local/share/boost \
+            /usr/local/share/chromium /opt/google /opt/microsoft /opt/az /usr/local/aws-cli \
+            /usr/local/lib/node_modules /usr/share/mysql /usr/share/miniconda 2>/dev/null || true
+          sudo apt-get clean || true
+          df -h / /mnt
+
       - name: Build Swift ONVO.app (arm64 simulator) and boot x86sim
         env:
           BUILD_ONLY: ${{ inputs.build_only }}
         run: |
           set -euo pipefail
-          # Run Swift build and x86sim staging sequentially to avoid concurrent RAM spike / OOM.
+          # Run Swift build first, then reclaim build/SDK caches before x86sim runtime download.
           scripts/ci/apple-linux/build-swift-ref.sh "$RUNNER_TEMP/ios-build"
 
           if [[ "$BUILD_ONLY" != "true" ]]; then
+            # ONVO.app is already built; drop SDKs and xtool intermediate caches before pulling 15GB iOS runtime!
+            rm -rf xtool .apple-linux "$HOME/.cache/xtool" "$XDG_CONFIG_HOME/swiftpm" /usr/share/swift 2>/dev/null || true
+            df -h / /mnt
             scripts/ci/apple-linux/x86sim-boot.sh "$ONVO_DEVICE" "$RUNNER_TEMP/ios-evidence"
             {
               echo "ONVO_APP=me.onvo.ONVO"
