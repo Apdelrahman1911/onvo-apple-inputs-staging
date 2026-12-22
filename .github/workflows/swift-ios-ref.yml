@@ -1,0 +1,202 @@
+# Runner A: Production Swift Reference (apps/ios) on ubuntu-24.04 via darwinkit + xtool + x86sim + ui-test-actions.
+# Runs ONLY in this private repository so private apps/ios source/artifacts never touch public repos.
+name: Swift iOS Reference (x86sim Live E2E)
+
+on:
+  workflow_dispatch:
+    inputs:
+      e2e_ref:
+        description: Branch or commit of ONVO-me/onvo-mobile to pull shared e2e/ suite from
+        required: false
+        default: main
+      e2e_mode:
+        description: E2E mode (live or smoke)
+        required: false
+        default: live
+      build_only:
+        description: Only verify Swift compilation and bundle packaging (skip x86sim E2E)
+        required: false
+        default: "false"
+      skip_seed_reset:
+        description: Skip pre-run live QA reset (if already reset externally)
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  swift-ios-ref:
+    name: Build Swift apps/ios (xtool) & Live E2E (x86sim)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ONVO_ROW: ios
+      ONVO_RUNNER_ROLE: swift-ios-ref
+      ONVO_DEVICE: onvo-sim
+      ONVO_APP: me.onvo.ONVO
+      ONVO_E2E_MODE: ${{ inputs.e2e_mode || 'live' }}
+      ONVO_E2E_DEMO: "0"
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: "1"
+      X86SIM_AOT_AUTOUPDATE: "0"
+      X86SIM_APP_AOT: "0"
+      X86SIM_OCR: "0"
+      A64_BOOTWATCH: "0"
+      A64_DROP: com.apple.PosterBoard
+      UI_TEST_IOS_X86SIM_TEXT_MODE: software-targeted
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout private Swift reference repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout shared e2e/ suite from ONVO-me/onvo-mobile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ONVO-me/onvo-mobile
+          ref: ${{ inputs.e2e_ref || 'main' }}
+          path: .e2e-repo
+          persist-credentials: false
+
+      - name: Link shared e2e/ driver
+        run: |
+          rm -rf e2e
+          cp -a .e2e-repo/e2e e2e
+
+      - name: Checkout matching ui-test-actions client (v5.7.2)
+        if: inputs.build_only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: 4fb33dc7c6b4c746731b3f23d4aeb6d9e2f1d520 # v5.7.2
+          path: .ui-driver
+          persist-credentials: false
+
+      - name: Prepare Apple-on-Linux toolchain, SDKs, and x86sim (pure Swift, no Kotlin)
+        uses: ./.github/actions/apple-linux-setup
+        with:
+          targets: ""
+          simulator: ${{ inputs.build_only != 'true' && 'true' || 'false' }}
+          app: "true"
+          swap-gib: "4"
+          age-identity: ${{ secrets.APPLE_INPUTS_AGE_IDENTITY }}
+          ghcr-token: ${{ secrets.APPLE_INPUTS_GHCR_TOKEN || github.token }}
+
+      - name: Build Swift ONVO.app (arm64 simulator) and boot x86sim
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+        run: |
+          set -euo pipefail
+          stage_pid=""
+          cleanup_stage() {
+            if [[ -n "$stage_pid" ]] && kill -0 "$stage_pid" 2>/dev/null; then
+              kill "$stage_pid" 2>/dev/null || true
+              wait "$stage_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_stage EXIT
+
+          if [[ "$BUILD_ONLY" != "true" ]]; then
+            scripts/ci/apple-linux/x86sim-boot.sh --stage-only "$ONVO_DEVICE" "$RUNNER_TEMP/ios-evidence" &
+            stage_pid=$!
+          fi
+
+          scripts/ci/apple-linux/build-swift-ref.sh "$RUNNER_TEMP/ios-build"
+
+          if [[ "$BUILD_ONLY" != "true" ]]; then
+            wait "$stage_pid"
+            stage_pid=""
+            scripts/ci/apple-linux/x86sim-boot.sh "$ONVO_DEVICE" "$RUNNER_TEMP/ios-evidence"
+            {
+              echo "ONVO_APP=me.onvo.ONVO"
+              echo "ONVO_APP_BUNDLE=$RUNNER_TEMP/ios-build/ONVO.app"
+            } >> "$GITHUB_ENV"
+            touch "$RUNNER_TEMP/ios-evidence/ui-session.marker"
+          fi
+
+      - name: Reset deterministic live QA baseline state
+        if: inputs.build_only != 'true' && inputs.skip_seed_reset != 'true'
+        env:
+          ONVO_E2E_IDENTIFIER: ${{ secrets.ONVO_E2E_IDENTIFIER }}
+          ONVO_E2E_PASSWORD: ${{ secrets.ONVO_E2E_PASSWORD }}
+          ONVO_E2E_PEER_IDENTIFIER: ${{ secrets.ONVO_E2E_PEER_IDENTIFIER }}
+          ONVO_E2E_PEER_PASSWORD: ${{ secrets.ONVO_E2E_PEER_PASSWORD }}
+        run: |
+          python3 -m e2e.seed_live reset
+          python3 -m e2e.seed_live seed
+
+      - name: Prepare E2E session and install Swift ONVO.app
+        if: inputs.build_only != 'true'
+        id: prepare
+        run: python3 -m e2e.prepare
+
+      - name: Start background E2E driver client
+        if: inputs.build_only != 'true'
+        id: client
+        env:
+          ONVO_E2E_IDENTIFIER: ${{ secrets.ONVO_E2E_IDENTIFIER }}
+          ONVO_E2E_PASSWORD: ${{ secrets.ONVO_E2E_PASSWORD }}
+          ONVO_E2E_PEER_IDENTIFIER: ${{ secrets.ONVO_E2E_PEER_IDENTIFIER }}
+          ONVO_E2E_PEER_PASSWORD: ${{ secrets.ONVO_E2E_PEER_PASSWORD }}
+        run: python3 -m e2e.start_client
+
+      - name: Run ui-test-actions session (Swift ref / x86sim / local)
+        if: inputs.build_only != 'true'
+        uses: ui-test-actions/ui-test-actions@4fb33dc7c6b4c746731b3f23d4aeb6d9e2f1d520 # v5.7.2
+        with:
+          target: ios
+          ios-backend: x86sim
+          transport: local
+          device: ${{ env.ONVO_DEVICE }}
+          token-sha256: ${{ steps.prepare.outputs.digest }}
+          duration-minutes: "60"
+          startup-timeout-seconds: "600"
+          live-view: "false"
+          app-ids: ${{ env.ONVO_APP }}
+          launch: python3 -m e2e.launch
+          ready: python3 -m e2e.ready
+
+      - name: Capture x86sim diagnostics on E2E failure
+        if: failure() && inputs.build_only != 'true' && env.ONVO_WORK != ''
+        run: |
+          set +e
+          mkdir -p "$ONVO_WORK/screenshots"
+          x86sim --phone "$ONVO_DEVICE" ps | head -n 60
+          x86sim --phone "$ONVO_DEVICE" snapshot --json | head -c 4000
+          x86sim --phone "$ONVO_DEVICE" logs "$ONVO_APP" --lines 120 | tail -n 120
+          x86sim --phone "$ONVO_DEVICE" screenshot "$ONVO_WORK/screenshots/99-failure-state.png" || true
+
+      - name: Validate E2E outcome
+        if: always() && inputs.build_only != 'true' && steps.client.outcome == 'success'
+        run: python3 -m e2e.check_result
+
+      - name: Fail on ONVO crash reports from x86sim session
+        if: always() && inputs.build_only != 'true' && steps.client.outcome == 'success' && env.DARWINKIT_CRASH_COLLECTOR != ''
+        run: |
+          bash "$DARWINKIT_CRASH_COLLECTOR" \
+            --since "$RUNNER_TEMP/ios-evidence/ui-session.marker" \
+            --bundle-id "$ONVO_APP" \
+            --out "$RUNNER_TEMP/ios-evidence" \
+            --fail-on-app-crash
+
+      - name: Upload Swift reference screenshots & evidence
+        if: always() && inputs.build_only != 'true' && env.ONVO_WORK != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-ios-ref-screenshots
+          path: |
+            ${{ env.ONVO_WORK }}/screenshots/
+            ${{ env.ONVO_WORK }}/evidence.json
+            ${{ env.ONVO_WORK }}/junit.xml
+            ${{ env.ONVO_WORK }}/diagnostic.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Scrub Apple inputs and session state
+        if: always()
+        run: bash scripts/ci/apple-linux/scrub-apple-inputs.sh
