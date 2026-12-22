@@ -87,6 +87,9 @@ jobs:
           age-identity: ${{ secrets.APPLE_INPUTS_AGE_IDENTITY }}
           ghcr-token: ${{ secrets.APPLE_INPUTS_GHCR_TOKEN || github.token }}
 
+      - name: Install librsvg2-bin for build-time SVG asset rasterization
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin python3-pil
+
       - name: Build Swift ONVO.app (arm64 simulator) and boot x86sim
         env:
           BUILD_ONLY: ${{ inputs.build_only }}

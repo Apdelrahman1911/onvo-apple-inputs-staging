@@ -46,7 +46,7 @@ host:
       - "UIInterfaceOrientationPortraitUpsideDown"
       - "UIInterfaceOrientationLandscapeLeft"
       - "UIInterfaceOrientationLandscapeRight"
-  assetCatalogs: ["swift-ref/Sources/Resources/Assets.xcassets"]
+  assetCatalogs: [".apple-linux/Assets.xcassets"]
   appIcon: "AppIcon"
   entitlementsPath: {q(cfg["entitlements"])}
   simulatorEntitlementsOverrides:
