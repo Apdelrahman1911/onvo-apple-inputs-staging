@@ -232,7 +232,7 @@ public struct MindwireTransport: ChatRunTransport, Sendable {
         baseURL: URL,
         agent: String,
         session: URLSession = .shared,
-        bearer: @escaping @Sendable (Bool) async throws -> String
+        bearer: @escaping @Sendable (Bool) async throws -> String?
     ) {
         self.baseURL = baseURL
         self.agent = agent
