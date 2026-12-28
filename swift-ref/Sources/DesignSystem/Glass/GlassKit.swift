@@ -1,116 +1,130 @@
 import SwiftUI
 
-/// The Liquid Glass design layer.
+/// The Liquid Glass layer. Every glass surface in the app goes through this file.
 ///
-/// onvo targets Apple's Liquid Glass look. The genuine APIs (`glassEffect`,
-/// `GlassEffectContainer`, `.buttonStyle(.glass)`) ship only in the **iOS 26 SDK
-/// (Xcode 26 / Swift 6.2)**. GlassKit gates those calls behind
-/// `#if compiler(>=6.2)` + `if #available(iOS 26)`, so:
+/// iOS 26 draws the system material. Older systems get a material with a lit rim that
+/// reads the same at a glance. The iOS 26 calls need the Swift 6.2 compiler (Xcode 26),
+/// so they are also behind a compiler check.
 ///
-/// * Built with **Xcode 26** → real, system Liquid Glass (free of charge).
-/// * Built with **Xcode 16/17** → a high-fidelity `.ultraThinMaterial` capsule
-///   with a specular highlight + hairline stroke + soft shadow that ships today.
-///
-/// Every glass surface in the app (header buttons, the floating compose button,
-/// the tab bar, sheet chrome) routes through this one file, so adopting the real
-/// API later is a single-file change with zero call-site churn.
-
-/// Visual variant of a glass surface.
+/// Glass is for things that float over content: bars, floating buttons, controls over
+/// art and in a game. Cards and rows are solid. Glass never sits on glass.
 enum GlassVariant: Equatable {
-    /// Frosted, adapts to content behind it — the default for chrome.
+    /// Adapts to what is behind it. The default for bars and buttons.
     case regular
-    /// More transparent — for media overlays (story controls, etc.).
+    /// More transparent, for controls over art or a game. Shade the art underneath.
     case clear
-    /// Brand- or accent-tinted glass for prominent actions.
+    /// Colored glass that still shows its background.
     case tinted(Color)
-
-    var tint: Color? {
-        if case .tinted(let c) = self { return c }
-        return nil
-    }
+    /// The one floating primary action: lemon with ink on top.
+    case action
 }
 
 extension View {
-    /// Apply a Liquid Glass background clipped to `shape`.
+    /// Puts the view on glass clipped to `shape`. Interactive glass reacts to touch on iOS 26.
     @ViewBuilder
-    func glass(_ variant: GlassVariant = .regular, in shape: some InsettableShape = Capsule()) -> some View {
+    func glass(_ variant: GlassVariant = .regular, in shape: some InsettableShape = Capsule(),
+               interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.modifier(SystemGlass(variant: variant, shape: shape))
+            modifier(SystemGlass(variant: variant, shape: shape, interactive: interactive))
         } else {
-            self.modifier(MaterialGlass(variant: variant, shape: shape))
+            modifier(MaterialGlass(variant: variant, shape: shape))
         }
         #else
-        self.modifier(MaterialGlass(variant: variant, shape: shape))
+        modifier(MaterialGlass(variant: variant, shape: shape))
         #endif
     }
 
-    /// Convenience for circular icon chrome (header buttons).
-    func glassCircle(_ variant: GlassVariant = .regular, diameter: CGFloat = 38) -> some View {
-        self.frame(width: diameter, height: diameter)
-            .glass(variant, in: Circle())
+    func glassCircle(_ variant: GlassVariant = .regular, diameter: CGFloat = 44, interactive: Bool = false) -> some View {
+        frame(width: diameter, height: diameter)
+            .glass(variant, in: Circle(), interactive: interactive)
     }
 }
 
-// MARK: - Fallback (Xcode 16/17): material approximation
+/// Neighbouring glass shapes share one container, so they blend and are drawn in one pass.
+struct GlassContainer<Content: View>: View {
+    var spacing: CGFloat = 12
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content() }
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
+    }
+}
+
+// MARK: - Before iOS 26
 
 private struct MaterialGlass<S: InsettableShape>: ViewModifier {
     let variant: GlassVariant
     let shape: S
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         content
             .background {
-                ZStack {
+                if variant == .action {
+                    shape.fill(OnvoColor.action)
+                } else if reduceTransparency {
+                    shape.fill(OnvoColor.cardRaised)
+                    shape.fill(tint)
+                } else {
                     shape.fill(.ultraThinMaterial)
-                    if let tint = variant.tint {
-                        shape.fill(tint.opacity(scheme == .dark ? 0.30 : 0.22))
-                    }
-                    // Specular highlight: a soft top-leading sheen.
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(scheme == .dark ? 0.18 : 0.55),
-                                     Color.white.opacity(0.0)],
-                            startPoint: .topLeading, endPoint: .center
-                        )
-                    )
-                    .blendMode(.plusLighter)
-                    .opacity(variant == .clear ? 0.4 : 1)
+                    shape.fill(tint)
+                    shape.fill(sheen).blendMode(.plusLighter)
                 }
             }
-            .overlay {
-                // Hairline rim that catches light, like the glass edge.
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(scheme == .dark ? 0.35 : 0.7),
-                                 Color.white.opacity(0.05)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.75
-                )
-            }
+            .overlay { shape.strokeBorder(rim, lineWidth: 0.75).allowsHitTesting(false) }
             .clipShape(shape)
-            .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: 14, y: 6)
+            .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.10), radius: 16, y: 6)
+    }
+
+    private var tint: Color {
+        switch variant {
+        case .tinted(let color): color.opacity(scheme == .dark ? 0.30 : 0.22)
+        case .clear: .black.opacity(0.12)
+        case .regular, .action: .clear
+        }
+    }
+
+    private var sheen: LinearGradient {
+        let strength = scheme == .dark ? 0.10 : 0.45
+        return LinearGradient(colors: [.white.opacity(variant == .clear ? strength / 2 : strength), .white.opacity(0)],
+                              startPoint: .topLeading, endPoint: .center)
+    }
+
+    private var rim: LinearGradient {
+        LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.28 : 0.75), .white.opacity(0.06)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
-// MARK: - Real Liquid Glass (Xcode 26 / iOS 26)
+// MARK: - iOS 26
 
 #if compiler(>=6.2)
 @available(iOS 26.0, *)
 private struct SystemGlass<S: Shape>: ViewModifier {
     let variant: GlassVariant
     let shape: S
+    let interactive: Bool
 
     func body(content: Content) -> some View {
+        content.glassEffect(glass.interactive(interactive), in: shape)
+    }
+
+    private var glass: Glass {
         switch variant {
-        case .regular:
-            content.glassEffect(.regular, in: shape)
-        case .clear:
-            content.glassEffect(.clear, in: shape)
-        case .tinted(let color):
-            content.glassEffect(.regular.tint(color), in: shape)
+        case .regular: .regular
+        case .clear: .clear
+        case .tinted(let color): .regular.tint(color)
+        case .action: .regular.tint(OnvoColor.action)
         }
     }
 }

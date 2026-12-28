@@ -8,6 +8,18 @@
 	<array>
 		<string>Default</string>
 	</array>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:onvo.me</string>
+		<string>webcredentials:onvo.me</string>
+	</array>
+	<key>com.apple.developer.usernotifications.communication</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)me.onvo.ONVO</string>
+		<string>$(AppIdentifierPrefix)me.onvo.ONVO.shared</string>
+	</array>
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
 </dict>

@@ -3,15 +3,18 @@ import Foundation
 /// A single API call, mirroring the web `lib/api` catalog: a relative path
 /// (joined onto the `/v3` base), verb, query, JSON body, and what kind of auth
 /// it needs. Domain API namespaces (AuthAPI, PostsAPI, …) build these.
-struct Endpoint {
+struct Endpoint: Sendable {
     /// What identity a route requires.
-    enum Auth {
+    enum Auth: Sendable {
         /// Public route — never attach a token, never refresh (login, register, refresh, token).
         case none
-        /// Real-user route — attach the user access token, refresh on expiry.
+        /// Real-user route — attach the user access token, refresh on expiry. Signed out it
+        /// sends no token, so it is also right for everything that guests can read: the server
+        /// answers some of those routes with an error when a guest token comes along.
         case user
         /// Anon-allowed route — use the user token if signed in, otherwise the
-        /// guest (`vuse`) token (send a message, view a story).
+        /// guest (`vuse`) token. Only where the server wants to know the guest, such as sending
+        /// an anonymous question.
         case anonOrUser
     }
 
@@ -24,6 +27,8 @@ struct Endpoint {
     /// *connectivity* failure, the last-good response is served instead of throwing.
     /// GETs only — never set on mutating routes.
     var cache: Bool
+    /// The server works for longer than a normal request may take.
+    private(set) var isSlow = false
 
     init(_ method: HTTPMethod,
          _ path: String,
@@ -37,6 +42,12 @@ struct Endpoint {
         self.body = body
         self.auth = auth
         self.cache = cache
+    }
+
+    func slow() -> Endpoint {
+        var endpoint = self
+        endpoint.isSlow = true
+        return endpoint
     }
 
     // Ergonomic builders.
@@ -62,8 +73,6 @@ struct Endpoint {
 extension Dictionary where Key == String, Value == String? {
     init(dropping pairs: [(String, CustomStringConvertible?)]) {
         self = [:]
-        for (k, v) in pairs where v != nil {
-            self[k] = v!.description
-        }
+        for case let (key, value?) in pairs { self[key] = value.description }
     }
 }

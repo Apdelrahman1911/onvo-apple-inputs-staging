@@ -18,7 +18,8 @@ struct APIMeta: Decodable, Sendable {
 struct APIErrorEnvelope: Decodable {
     struct Body: Decodable {
         let code: String
-        let message: String
+        /// Some refusals, such as those of game rooms, carry only a code.
+        let message: String?
         let details: [String: AnyCodable]?
     }
     let error: Body

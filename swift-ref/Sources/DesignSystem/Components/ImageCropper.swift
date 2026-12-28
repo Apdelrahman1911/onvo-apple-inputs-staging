@@ -1,122 +1,143 @@
 import SwiftUI
 import UIKit
 
-/// A native pan + zoom image cropper to a fixed aspect — square for avatars, 9:16
-/// for stories, 4:5 for post media. WYSIWYG: what's inside the frame is rendered
-/// to a `UIImage` via `ImageRenderer` (no third-party lib).
+/// Fits a photo into a fixed shape: square for avatars, 9:16 for stories, 4:5 for posts.
+/// What is inside the frame is what the caller gets.
 struct ImageCropper: View {
-    let image: UIImage
-    /// Crop aspect = width / height (1 = square, 9/16 = portrait story).
-    var aspect: CGFloat = 1
-    /// Output width in px; height follows the aspect.
-    var targetWidth: CGFloat = 1080
-    let onComplete: (UIImage) -> Void
-
+    private let aspect: CGFloat
+    private let targetWidth: CGFloat
+    private let onComplete: (UIImage) -> Void
+    @State private var image: UIImage
+    @State private var controller = CropController()
     @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
+
+    /// - Parameters:
+    ///   - aspect: width divided by height. A square is shown as a circle, like an avatar.
+    ///   - targetWidth: width of the result in pixels.
+    init(image: UIImage, aspect: CGFloat = 1, targetWidth: CGFloat = 1080, onComplete: @escaping (UIImage) -> Void) {
+        self.aspect = aspect
+        self.targetWidth = targetWidth
+        self.onComplete = onComplete
+        _image = State(initialValue: image)
+    }
 
     var body: some View {
-        GeometryReader { geo in
-            let frame = cropFrame(in: geo.size)
-            ZStack {
-                Color.black.ignoresSafeArea()
-                framed(frame)
-                    .frame(width: frame.width, height: frame.height)
-                    .clipShape(cropShape(frame))
-                    .overlay(cropShape(frame).strokeBorder(.white.opacity(0.85), lineWidth: 2))
-                    .contentShape(Rectangle())
-                    .gesture(
-                        SimultaneousGesture(
-                            MagnifyGesture()
-                                .onChanged { scale = max(1, min(5, lastScale * $0.magnification)) }
-                                .onEnded { _ in lastScale = scale; withAnimation(.easeOut(duration: 0.15)) { clamp(frame) } },
-                            DragGesture()
-                                .onChanged { offset = CGSize(width: lastOffset.width + $0.translation.width,
-                                                             height: lastOffset.height + $0.translation.height) }
-                                .onEnded { _ in withAnimation(.easeOut(duration: 0.15)) { clamp(frame) }; lastOffset = offset }
-                        )
-                    )
+        ZStack {
+            GeometryReader { proxy in
+                let insets = proxy.safeAreaInsets
+                let screen = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
+                                    height: proxy.size.height + insets.top + insets.bottom)
+                let geometry = CropGeometry(screen: screen, aspect: aspect, top: insets.top + 68, bottom: insets.bottom + 100)
+                ZStack {
+                    CropCanvas(image: image, geometry: geometry, controller: controller)
+                        .accessibilityElement()
+                        .accessibilityLabel(tr("settings.profileForm.crop"))
+                        .accessibilityAddTraits(.isImage)
+                        .accessibilityAdjustableAction { controller.zoom(by: $0 == .increment ? 1.25 : 0.8) }
+                    CropFrame(frame: geometry.frame, isRound: aspect == 1, showsGrid: controller.isMoving)
+                }
+                // Inside the reader: outside, it would not report the insets any more.
+                .ignoresSafeArea()
             }
-            .overlay(alignment: .top) { topBar }
-            .overlay(alignment: .bottom) { bottomBar(frame) }
+            VStack {
+                topBar
+                Spacer()
+                OnvoButton(tr("settings.profileForm.usePhoto"), size: .large, fullWidth: true, action: finish)
+                    .frame(maxWidth: 420)
+                    .padding(.bottom, OnvoSpacing.lg)
+            }
+            .padding(.horizontal, OnvoSpacing.page)
         }
         .background(Color.black.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
         .statusBarHidden()
-    }
-
-    private func cropFrame(in size: CGSize) -> CGSize {
-        let w = size.width - 36
-        let h = w / aspect
-        let maxH = size.height - 220
-        if h > maxH { return CGSize(width: maxH * aspect, height: maxH) }
-        return CGSize(width: w, height: h)
-    }
-
-    private func cropShape(_ frame: CGSize) -> some InsettableShape {
-        RoundedRectangle(cornerRadius: aspect == 1 ? frame.width / 2 : 6, style: .continuous)
-    }
-
-    private func framed(_ frame: CGSize) -> some View {
-        Image(uiImage: image).resizable().scaledToFill()
-            .frame(width: frame.width, height: frame.height)
-            .scaleEffect(scale)
-            .offset(offset)
-            .frame(width: frame.width, height: frame.height)
-    }
-
-    /// Keep the image covering the crop frame (no empty edges).
-    private func clamp(_ frame: CGSize) {
-        let base = max(frame.width / image.size.width, frame.height / image.size.height)
-        let dispW = image.size.width * base * scale
-        let dispH = image.size.height * base * scale
-        let maxX = max(0, (dispW - frame.width) / 2)
-        let maxY = max(0, (dispH - frame.height) / 2)
-        offset = CGSize(width: min(maxX, max(-maxX, offset.width)),
-                        height: min(maxY, max(-maxY, offset.height)))
-        lastOffset = offset
-    }
-
-    @MainActor private func renderCrop(_ frame: CGSize) -> UIImage? {
-        let content = framed(frame).frame(width: frame.width, height: frame.height).clipped()
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = max(1, targetWidth / frame.width)
-        renderer.isOpaque = true
-        return renderer.uiImage
     }
 
     private var topBar: some View {
         HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+            IconButton(.close, label: tr("common.close"), surface: .glass) { dismiss() }
+            Spacer(minLength: OnvoSpacing.sm)
+            Text(tr("settings.profileForm.crop"))
+                .onvoFont(.headline)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityHidden(true)
+            Spacer(minLength: OnvoSpacing.sm)
+            IconButton(.rotate, label: tr("media.rotate"), surface: .glass) {
+                image = image.turned()
+                Haptics.play(.select)
             }
-            Spacer()
         }
-        .padding(.horizontal, OnvoSpacing.sm)
+        .padding(.top, OnvoSpacing.sm)
     }
 
-    private func bottomBar(_ frame: CGSize) -> some View {
-        HStack {
-            Spacer()
-            Button {
-                if let cropped = renderCrop(frame) { onComplete(cropped) }
-                dismiss()
-            } label: {
-                Text(tr("crop.use"))
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 24).padding(.vertical, 12)
-                    .background(OnvoColor.brand, in: Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, OnvoSpacing.lg).padding(.bottom, OnvoSpacing.lg)
+    private func finish() {
+        guard let result = controller.crop(width: targetWidth) else { return }
+        onComplete(result)
+        dismiss()
     }
 }
 
-/// Identifiable box so a picked image can drive a crop `fullScreenCover(item:)`.
+/// Darkens what will be cut off. The thirds help to place a face while the picture moves.
+private struct CropFrame: View {
+    let frame: CGRect
+    let isRound: Bool
+    let showsGrid: Bool
+
+    private var shape: RoundedRectangle {
+        isRound ? RoundedRectangle(cornerRadius: frame.width / 2) : .onvo(OnvoRadius.lg)
+    }
+
+    var body: some View {
+        ZStack {
+            Path { path in
+                path.addRect(CGRect(x: -2000, y: -2000, width: 6000, height: 6000))
+                path.addPath(shape.path(in: frame))
+            }
+            .fill(.black.opacity(showsGrid ? 0.45 : 0.68), style: FillStyle(eoFill: true))
+            ZStack {
+                Thirds()
+                    .stroke(.white.opacity(0.35), lineWidth: 0.5)
+                    .opacity(showsGrid ? 1 : 0)
+                shape.strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
+            }
+            .clipShape(shape)
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
+        }
+        .onvoAnimation(OnvoMotion.fade, value: showsGrid)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct Thirds: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            for part in [1.0 / 3, 2.0 / 3] {
+                path.move(to: CGPoint(x: rect.width * part, y: 0))
+                path.addLine(to: CGPoint(x: rect.width * part, y: rect.height))
+                path.move(to: CGPoint(x: 0, y: rect.height * part))
+                path.addLine(to: CGPoint(x: rect.width, y: rect.height * part))
+            }
+        }
+    }
+}
+
+private extension UIImage {
+    /// The picture turned a quarter to the left.
+    func turned() -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        return UIGraphicsImageRenderer(size: CGSize(width: size.height, height: size.width), format: format).image { renderer in
+            renderer.cgContext.translateBy(x: 0, y: size.width)
+            renderer.cgContext.rotate(by: -.pi / 2)
+            draw(at: .zero)
+        }
+    }
+}
+
+/// A picked photo that waits to be cropped, for `fullScreenCover(item:)`.
 struct CropCandidate: Identifiable {
     let id = UUID()
     let image: UIImage

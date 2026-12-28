@@ -1,190 +1,239 @@
-import SwiftUI
-import UIKit
-import StoreKit
+import Foundation
 import Observation
 
-/// The app's composition root and session state. Wires the `APIClient` to the
-/// `Authenticator`, tracks the auth phase that `RootView` switches on, and holds
-/// the current-user `Status` (identity + unread badges) for the shell.
+/// The app's composition root: it knows who is here and owns what lives as long as the app does.
+/// Signing in and out is in `AppModel+Login`, the numbers of the badges in `AppModel+Counts`.
 @MainActor @Observable
 final class AppModel {
-    enum Phase: Equatable { case launching, signedOut, signedIn }
+    /// The one of the running app. A button on a notification needs it too, also when no screen was ever there.
+    static let shared = AppModel()
+
+    enum Phase: Equatable {
+        case launching
+        /// The sign-in screen.
+        case signedOut
+        /// Looks around without an account.
+        case guest
+        case signedIn
+    }
 
     let settings = AppSettings()
     let toasts = ToastCenter.shared
-    let api: OnvoAPI
-    private let authenticator: Authenticator
+    let router = AppRouter()
+    /// The running game, its room and its voice.
+    let play: PlayCenter
+    @ObservationIgnored let authenticator: Authenticator
+    @ObservationIgnored private let client: APIClient
+    @ObservationIgnored let leftWork = LeftWork()
 
-    private(set) var phase: Phase = .launching
-    private(set) var status: Status?
+    // The files of this class change these, and nobody else.
+    var phase: Phase = .launching
+    var visit: Visit
+    /// What this login shares between screens. A new one for every account.
+    var session: MemberSession
+    var status: Status?
+    /// The server ended the last login. The shell explains it until the person has read it.
+    var ended: LoginEnding?
+    /// A sign-out that the server may not know about.
+    var unheardSignOut: UnheardSignOut?
+    /// The server refuses everything for the place somebody is in.
+    var isRegionBlocked = false
     private(set) var relationshipRevision = 0
+    /// A chosen sign-out waits for the server. Nothing can be tapped meanwhile.
+    var isLeaving = false
+    /// Goes from one session to the next, but never to another account.
+    @ObservationIgnored var unsent = UnsentReplies()
+    @ObservationIgnored var countsClock = CountsClock()
+    @ObservationIgnored var counting: Task<Void, Never>?
+    /// A tapped push that waits until it is known who is signed in.
+    @ObservationIgnored private var waitingPush: PushLink?
+    @ObservationIgnored private var start: Task<Void, Never>?
 
-    func relationshipsChanged() {
-        ThreadCache.shared.clear()
-        relationshipRevision += 1
+    /// Signs with the login of this visit. Ask for it when it is needed instead of keeping it.
+    var api: OnvoAPI { visit.api }
+    var isMember: Bool { phase == .signedIn }
+
+    init(client: APIClient = .shared, store: TokenStore = TokenStore()) {
+        self.client = client
+        let authenticator = Authenticator(store: store, client: client)
+        self.authenticator = authenticator
+        // The player outlives logins and closes a game whose account changed by itself.
+        play = PlayCenter(api: OnvoAPI(client: client), identity: DemoPlay.account ?? MemberIdentity(authenticator: authenticator))
+        let visit = Visit(authenticator)
+        self.visit = visit
+        session = MemberSession(api: visit.api, account: nil, unsent: unsent)
     }
 
-    init() {
-        let client = APIClient.shared
-        self.authenticator = Authenticator(client: client)
-        self.api = OnvoAPI(client: client)
-    }
+    func relationshipsChanged() { relationshipRevision += 1 }
 
-    /// One-time startup: wire token provider, restore session, mint guest token.
+    // MARK: Start
+
+    /// Finds out who is here and what the app opens with. Only the first call does something, and all of them wait for it.
     func bootstrap() async {
-        APIClientHolder.shared = api          // let StoreKitManager reach the API
-        await api.client.setTokenProvider(authenticator)
-        await authenticator.setAuthFailureHandler { [weak self] in
-            await self?.signOutLocally()
-        }
-        L.shared.locale = settings.locale
+        if start == nil { start = Task { await firstStart() } }
+        await start?.value
+    }
 
-        // Screenshot/demo mode: skip auth entirely and boot into the signed-in
-        // shell with canned status (fixtures answer every request).
-        if DemoMode.isActive {
-            status = try? await api.auth.status()
-            phase = .signedIn
-            return
-        }
+    private func firstStart() async {
+        await client.setTokenProvider(authenticator)
+        await authenticator.setHandlers(
+            ended: { [weak self] in await self?.loginEnded($0) },
+            region: { [weak self] in await self?.regionRefused() }
+        )
+        L.shared.locale = settings.locale
+        SharedStore.language = settings.locale
+        PushButtons.register()
+        if DemoMode.isActive { return await startDemo() }
 
         if await authenticator.hasStoredSession {
-            do {
-                status = try await api.auth.status()
-                phase = .signedIn
-                await registerDevice()
-            } catch {
-                phase = .signedOut
-            }
+            await startAsMember()
         } else {
-            phase = .signedOut
+            // A tapped link has to lead somewhere, also on a phone without an account.
+            phase = router.hasWaitingLink || UserDefaults.standard.bool(forKey: Self.guestKey) ? .guest : .signedOut
         }
-        // Best-effort guest session so logged-out visitors can act anonymously.
-        _ = try? await authenticator.ensureAnonToken()
+        waitingPush = nil
+        // Guests can ask questions and see stories with it.
+        try? await authenticator.ensureAnonToken()
     }
 
-    // MARK: Auth actions
-
-    func login(identifier: String, password: String) async throws {
-        let pair = try await api.auth.login(identifier: identifier, password: password)
-        await applySession(pair)
-    }
-
-    func register(username: String, email: String, password: String, displayName: String?) async throws {
-        let pair = try await api.auth.register(username: username, email: email, password: password, displayName: displayName)
-        await applySession(pair)
-    }
-
-    func completeOAuth(_ pair: TokenPair) async {
-        await applySession(pair)
-    }
-
-    func signInWithApple(identityToken: String, firstName: String?, lastName: String?, email: String?) async throws {
-        let pair = try await api.auth.apple(identityToken: identityToken, firstName: firstName, lastName: lastName, email: email)
-        await applySession(pair)
-    }
-
-    /// The API handles the provider code exchange. Accept its one-time token
-    /// only on the callback issued for this sign-in attempt.
-    func signInWithProvider(_ provider: String) async throws {
-        let attempt = OAuthAttempt(provider: provider)
-        let url = try await api.auth.oauthURL(provider, returnUrl: attempt.returnURL)
-        let callback = try await OAuthWebSession.start(url: url, scheme: "onvo")
-        let ott = try attempt.token(from: callback)
-        let pair = try await api.auth.exchangeOtt(ott)
-        await applySession(pair)
-    }
-
-    func requestPasswordReset(identifier: String) async throws { try await api.auth.requestReset(identifier: identifier) }
-    func submitPasswordReset(identifier: String, code: String, newPassword: String) async throws {
-        try await api.auth.submitReset(identifier: identifier, code: code, newPassword: newPassword)
-    }
-    func resendVerificationEmail() async throws { try await api.auth.resendVerificationEmail() }
-
-    func logout(allDevices: Bool = false) async {
-        _ = try? await api.auth.logout(allDevices: allDevices)
-        await authenticator.clearUserSession()
-        signOutLocally()
-    }
-
-    func refreshStatus() async {
-        status = try? await api.auth.status()
-    }
-
-    /// Self-heal Apple Plus: if StoreKit says this device has an active onvo Plus
-    /// entitlement but the server hasn't reflected it (a purchase whose link POST
-    /// failed, or a renewal whose webhook never arrived), re-hand the *verified*
-    /// signed transaction to the backend — which validates it against Apple's
-    /// certs and activates idempotently — then pull the authoritative status.
-    /// Runs at launch and on every foreground, so a stuck purchase can never stay
-    /// stuck for more than one app open. Reads `Transaction.currentEntitlements`
-    /// directly (no StoreKitManager instance — avoids spinning a second updates
-    /// listener).
-    func reconcileAppleEntitlement() async {
-        // Screenshot/demo: never touch StoreKit (avoids a system billing alert).
-        guard phase == .signedIn, !DemoMode.isActive else { return }
-        for await result in Transaction.currentEntitlements {
-            guard case .verified(let t) = result,
-                  StoreKitManager.productIDs.contains(t.productID),
-                  t.revocationDate == nil else { continue }
-            do {
-                try await api.subscriptions.apple(signedTransaction: result.jwsRepresentation)
-                await t.finish()
-                await refreshStatus()
-            } catch {
-                // Leave the transaction available for the next reconciliation.
-            }
-            return
-        }
-    }
-
-    /// Optimistically clear the Notifications tab badge the moment the tab opens
-    /// (the server marks them `seen` when the list is fetched; this avoids a lag
-    /// before the next status refresh). The Inbox badge is left untouched — it
-    /// reflects real pending inbox items, not a transient "opened" state.
-    func markNotificationsSeen() {
-        status?.counts.unreadNotifications = 0
-    }
-
-    func updateRequestCount(_ count: Int) {
-        status?.counts.pendingFollowRequests = count
-    }
-
-    /// Optimistically drop the Inbox tab badge by one the moment a pending
-    /// question is answered (before the next status refresh catches up), so the
-    /// count reflects reality immediately. Decrements both the pending-inbox
-    /// count and the unseen-messages fallback the badge reads from.
-    func markInboxAnswered() {
-        // Mutate a local copy and write back ONCE. Writing `status?.x = f(status?.x)`
-        // directly overlaps the assignment's `modify` access to `status` with the
-        // read in the right-hand getter — a Swift exclusive-access violation that
-        // traps in Debug builds (release elides the check). See crash in
-        // markInboxAnswered via AnswerComposer.publish.
-        guard var s = status else { return }
-        s.counts.pendingInbox = s.counts.pendingInbox.map { max(0, $0 - 1) }   // Int? — leave nil as nil
-        s.counts.unreadMessages = max(0, s.counts.unreadMessages - 1)          // Int
-        status = s
-    }
-
-    private func applySession(_ pair: TokenPair) async {
-        await authenticator.applyUserSession(pair)
-        status = try? await api.auth.status()
+    /// Without a network the login is still good, and saved pages still open. Only a refused one
+    /// ends it, and the authenticator reports that by itself.
+    private func startAsMember() async {
+        let kept = await api.auth.lastStatus()
+        let known = if let kept { kept } else { try? await api.auth.status() }
+        guard phase == .launching else { return }
+        show(known)
+        await beginSession()
+        guard phase == .launching else { return }
         phase = .signedIn
-        await registerDevice()
+        if let push = waitingPush { receive(push) }
+        if kept != nil { await refreshStatus() }
+        await memberArrived()
     }
 
-    /// Register this device so it appears in Settings → Devices & sessions, and —
-    /// once the push permission flow has yielded one — carry the FCM token so the
-    /// backend can deliver pushes to this session. Re-runs on every sign-in, so a
-    /// token captured before auth still lands.
-    func registerDevice() async {
-        try? await api.devices.register(info: .current(), pushToken: PushTokens.fcm)
+    /// Recorded answers instead of a session. The rest of the app does not know about it.
+    private func startDemo() async {
+        switch DemoMode.user {
+        case .signedOut:
+            phase = .signedOut
+            return
+        case .ended:
+            ended = .expired
+            phase = .guest
+        case .guest:
+            phase = .guest
+        case .member:
+            show(try? await api.auth.status())
+            await beginSession()
+            phase = .signedIn
+            Task { await session.membership.start(for: self) }
+        }
+        if let link = DemoMode.link.flatMap({ AppLink($0, site: OnvoConfig.webBaseURL) }) { receive(link) }
+        #if DEBUG
+        if DemoMode.sendsPushes { Task { await DemoPushes.send(in: self) } }
+        await DemoLaunch.show(in: self)
+        #endif
     }
 
-    private func signOutLocally() {
-        status = nil
-        phase = .signedOut
-        // Drop all cached responses so no data survives a sign-out / auth failure.
-        ThreadCache.shared.clear()
-        Task { await ResponseCache.shared.clearAll() }
+    // MARK: Guests
+
+    static let guestKey = "onvo_guest"
+
+    /// Games, rooms and public profiles are open to everybody.
+    func lookAround() {
+        guard phase == .signedOut else { return }
+        UserDefaults.standard.set(true, forKey: Self.guestKey)
+        phase = .guest
     }
+
+    // MARK: What comes from outside
+
+    func receive(_ link: AppLink) {
+        router.receive(link)
+        if phase == .signedOut { phase = .guest }
+    }
+
+    /// A game file from the Files app or a share sheet.
+    func receive(file url: URL) {
+        router.importFile = url
+        receive(.build)
+    }
+
+    /// A push was sent to one account. Another account on this device must not open it.
+    func receive(_ push: PushLink) {
+        switch phase {
+        case .launching: waitingPush = push
+        case .signedOut, .guest: break
+        case .signedIn:
+            Task {
+                // Known from the login itself, also when nothing could be loaded yet.
+                let own = await authenticator.account
+                guard isMember, push.recipient == nil || push.recipient == own else { return }
+                if let place = push.place, ChatPresence.current != place.chat {
+                    session.outbox.open(place.chat, at: place.message)
+                }
+                router.receive(push.link)
+            }
+        }
+    }
+
+    /// A push arrived while the app is open. What it says about the numbers is old by then.
+    /// - Returns: false when the person already looks at what it is about.
+    func shouldShow(_ payload: [AnyHashable: Any]) -> Bool {
+        // The server may still send to an account that left this device while it was offline.
+        if let recipient = PushLink(payload).recipient, phase != .launching {
+            guard isMember, status.map({ $0.user.id == recipient }) ?? true else { return false }
+        }
+        if !session.live.isConnected { Task { await refreshStatus() } }
+        let isCovered = play.stage == .fullScreen || router.sheet != nil || router.story != nil
+        return isCovered || !ChatPresence.isShowing(payload)
+    }
+
+    // MARK: Region
+
+    private func regionRefused() {
+        guard !isRegionBlocked else { return }
+        play.close()
+        isRegionBlocked = true
+    }
+
+    /// Any answer that is not this refusal opens the app again.
+    /// - Returns: why it stays closed.
+    @discardableResult
+    func checkRegion() async -> APIError? {
+        do {
+            try await api.client.send(.get("games", query: ["limit": "1"], auth: .none))
+        } catch let error as APIError where error.httpStatus != 0 && error.httpStatus != 451 {
+            // The app was let in, whatever else went wrong.
+        } catch {
+            return error as? APIError ?? .transport(error)
+        }
+        isRegionBlocked = false
+        await refreshStatus()
+        return nil
+    }
+
+    // MARK: Coming and going
+
+    /// The app came back to the front.
+    func returned() async {
+        if isRegionBlocked { await checkRegion() }
+        guard isMember else { return }
+        session.live.start()
+        await refreshStatus()
+        // The permission may have been given in the system's settings.
+        await PushPermission.registerIfGranted()
+        await session.membership.start(for: self)
+    }
+
+    /// The phone has a network again. Without this the live connection waits for its next attempt,
+    /// and the badges with it.
+    func networkReturned() async {
+        guard isMember, !isRegionBlocked else { return }
+        session.live.retryNow()
+        await refreshStatus()
+    }
+
+    /// Nobody looks at the screens now. Pushes tell about news, and a running room keeps its own connection.
+    func left() { session.live.stop() }
 }

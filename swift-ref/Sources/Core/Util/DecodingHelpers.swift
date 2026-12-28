@@ -7,7 +7,7 @@ extension KeyedDecodingContainer {
     func decodeFlexibleID(forKey key: Key) throws -> String {
         if let s = try? decode(String.self, forKey: key) { return s }
         if let i = try? decode(Int.self, forKey: key) { return String(i) }
-        if let d = try? decode(Double.self, forKey: key) { return String(Int(d)) }
+        if let d = try? decode(Double.self, forKey: key) { return Int(exactly: d.rounded()).map(String.init) ?? String(d) }
         // Surface a clear error if the key is genuinely missing.
         return try decode(String.self, forKey: key)
     }
@@ -17,7 +17,7 @@ extension KeyedDecodingContainer {
         guard contains(key) else { return nil }
         if let s = try? decode(String.self, forKey: key) { return s }
         if let i = try? decode(Int.self, forKey: key) { return String(i) }
-        if let d = try? decode(Double.self, forKey: key) { return String(Int(d)) }
+        if let d = try? decode(Double.self, forKey: key) { return Int(exactly: d.rounded()).map(String.init) ?? String(d) }
         return nil // present but null
     }
 }

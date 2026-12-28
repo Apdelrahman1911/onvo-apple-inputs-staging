@@ -1,57 +1,42 @@
 import Foundation
 import Observation
 
-/// The localization engine. Mirrors the web dictionary 1:1: flat
-/// `area.screen.element` keys and single-brace `{var}` interpolation (NOT
-/// printf / stringsdict), so strings stay identical across web and iOS.
-///
-/// Tables are loaded from bundled `en.json` / `ar.json` (generated from the web
-/// `en.ts` / `ar.ts` via `scripts/gen-localization.mjs`). A small built-in seed
-/// keeps the app legible if the generated tables are missing. Unknown keys fall
-/// back to the English string, then to the raw key.
+/// Looks up the app's words in the chosen language. Views read it through `tr`, so they
+/// follow a change of language at once.
 @MainActor @Observable
 final class L {
     static let shared = L()
 
-    var locale: AppLocale = .en
-    private var tables: [AppLocale: [String: String]] = [:]
-
-    init() { reload() }
-
-    /// `L.shared("auth.login.submit")` or with vars `L.shared("profile.joined", ["year": 2024])`.
-    func callAsFunction(_ key: String, _ vars: [String: CustomStringConvertible] = [:]) -> String {
-        let table = tables[locale]
-        let template = table?[key] ?? tables[.en]?[key] ?? L.seed[locale]?[key] ?? L.seed[.en]?[key] ?? key
-        return L.interpolate(template, vars)
-    }
-
-    func reload() {
-        for loc in AppLocale.allCases {
-            tables[loc] = Self.loadTable(loc)
+    var locale: AppLocale = .en {
+        didSet {
+            AppLocale.current = locale
+            if locale != oldValue { table = Self.read(locale) }
         }
     }
+    @ObservationIgnored private var table = L.read(.en)
 
-    private static func loadTable(_ locale: AppLocale) -> [String: String] {
-        guard let url = Bundle.main.url(forResource: locale.rawValue, withExtension: "json",
-                                        subdirectory: "Localization")
-            ?? Bundle.main.url(forResource: locale.rawValue, withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let dict = try? JSONDecoder().decode([String: String].self, from: data)
-        else { return seed[locale] ?? [:] }
-        return dict
+    private static func read(_ locale: AppLocale) -> StringTable {
+        StringTable(directory: Bundle.onvo.url(forResource: "Localization", withExtension: nil), languages: [AppLocale.en.rawValue, locale.rawValue])
     }
 
-    static func interpolate(_ template: String, _ vars: [String: CustomStringConvertible]) -> String {
-        guard !vars.isEmpty, template.contains("{") else { return template }
-        var result = template
-        for (name, value) in vars {
-            result = result.replacingOccurrences(of: "{\(name)}", with: value.description)
-        }
-        return result
+    func callAsFunction(_ key: String, _ values: [String: CustomStringConvertible] = [:]) -> String {
+        StringTable.fill(table.text(key, language: locale.rawValue), values, language: locale.rawValue)
+    }
+
+    func callAsFunction(_ key: String, count: Int, _ values: [String: CustomStringConvertible] = [:]) -> String {
+        let text = table.plural(key, count: count, language: locale.rawValue)
+        let number = OnvoFormat.grouped(count, in: locale)
+        return StringTable.fill(text, values.merging(["count": number]) { given, _ in given }, language: locale.rawValue)
     }
 }
 
-/// Convenience free function for terse call sites: `tr("shell.nav.timeline")`.
-@MainActor func tr(_ key: String, _ vars: [String: CustomStringConvertible] = [:]) -> String {
-    L.shared(key, vars)
+/// `tr("inbox.title")`, or with values `tr("stories.replyingTo", ["name": name])`.
+@MainActor func tr(_ key: String, _ values: [String: CustomStringConvertible] = [:]) -> String {
+    L.shared(key, values)
+}
+
+/// The plural form for a number: `tr("games.plays", count: 3)` gives "3 plays".
+/// `{count}` is filled in unless the caller passes its own.
+@MainActor func tr(_ key: String, count: Int, _ values: [String: CustomStringConvertible] = [:]) -> String {
+    L.shared(key, count: count, values)
 }

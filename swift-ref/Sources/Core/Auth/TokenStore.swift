@@ -6,6 +6,7 @@ import Security
 /// keeps all three secrets (access, refresh, anonymous `vuse`/guest token) in
 /// the Keychain with `AfterFirstUnlockThisDeviceOnly` so background refresh
 /// works while the secret never leaves the device or lands in an iCloud backup.
+/// iOS keeps these items when the app is deleted, so a new installation finds them again.
 struct TokenStore: Sendable {
     enum Key: String, CaseIterable {
         case access = "onvo.access_token"
@@ -14,6 +15,7 @@ struct TokenStore: Sendable {
         case anon = "onvo.anon_token"      // pre-login guest session token
         case anonVuse = "onvo.anon_vuse"
         case accessExpiry = "onvo.access_expiry" // unix seconds, for proactive refresh
+        case playGuest = "onvo.play_guest" // who a guest is in the rooms, see `GuestPass`
     }
 
     private let service = "me.onvo.app.tokens"
@@ -50,7 +52,7 @@ struct TokenStore: Sendable {
         SecItemDelete(baseQuery(key) as CFDictionary)
     }
 
-    /// Wipe the signed-in user's secrets (keep the guest/anon token).
+    /// Wipe the signed-in user's secrets (keep who the guest of this device is).
     func clearUser() {
         [Key.access, .refresh, .vuse, .accessExpiry].forEach(remove)
     }

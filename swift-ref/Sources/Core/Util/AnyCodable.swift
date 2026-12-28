@@ -1,7 +1,7 @@
 import Foundation
 
 /// A type-erased `Codable` value for the API's `unknown`/free-form fields
-/// (`Message.media`, `ApiNotification.payload`, raw `SettingsPreferences.*`).
+/// (`Message.media`, raw `SettingsInfo.RawPreferences`).
 /// Decodes any JSON value and re-encodes it losslessly; callers reach in via
 /// the typed accessors when they know the shape.
 struct AnyCodable: Codable, Equatable, Sendable {
@@ -58,7 +58,7 @@ indirect enum AnyCodableValue: Equatable, Sendable {
     var int: Int? {
         switch self {
         case .int(let i): return i
-        case .double(let d): return Int(d)
+        case .double(let d): return Int(exactly: d.rounded(.towardZero))
         default: return nil
         }
     }

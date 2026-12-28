@@ -1,5 +1,11 @@
 import Foundation
 
+enum UsernameRules {
+    static func isValid(_ value: String) -> Bool {
+        value.range(of: #"^(?=[0-9_]*[A-Za-z])[A-Za-z0-9_]{2,30}\z"#, options: .regularExpression) != nil
+    }
+}
+
 /// `POST /auth/login | register | refresh | apple | …` response. The full
 /// signed-in token set.
 struct TokenPair: Decodable, Sendable {
@@ -27,21 +33,19 @@ struct Status: Decodable, Sendable, Equatable {
         let isVerified: Bool
         let emailVerified: Bool
         let plusActive: Bool
+        var profileSetupRequired: Bool?
     }
     struct Counts: Decodable, Sendable, Equatable {
         var unreadNotifications: Int
         var pendingFollowRequests: Int?
         var notificationBadge: Int { unreadNotifications + (pendingFollowRequests ?? 0) }
+        /// Unseen questions with the unread messages of chats and groups that are not muted.
         var unreadMessages: Int
-        /// Pending inbox questions (received, not archived, not yet answered) —
-        /// persists until you act on them. Optional so older backends that don't
-        /// send it still decode; the badge then falls back to unseen messages.
+        /// Questions that wait for an answer, seen or not.
         var pendingInbox: Int?
-        /// Archived inbox + sent-question counts (optional so older backends decode).
         var archived: Int?
         var sent: Int?
-        /// Inbox tab badge: the real count of inbox items.
-        var inboxBadge: Int { pendingInbox ?? unreadMessages }
+        var inboxBadge: Int { unreadMessages }
     }
     /// Server-driven webview modal the app opens once (deduped by `id`). Null
     /// when there's no active modal for this user. The API targets it to one user
@@ -61,6 +65,13 @@ struct Status: Decodable, Sendable, Equatable {
         /// Seconds before the close button auto-appears behind a circular
         /// countdown (Google-ads style). 0 = closable immediately.
         let showCloseAfter: Int?
+        /// `fullscreen` covers everything, `modal` is a sheet.
+        var presentation: String?
+        /// How often it may be shown. The server counts for members, and the app for guests.
+        var maxImpressions: Int?
+
+        var fillsScreen: Bool { presentation == "fullscreen" }
+        var address: URL? { URL(string: url).flatMap { ["https", "http"].contains($0.scheme?.lowercased()) ? $0 : nil } }
     }
     /// Server-driven native dialog (alert) the app shows once (deduped by `id`),
     /// mirroring `WebModal` but rendered natively: a title + `body`, one action
@@ -75,7 +86,7 @@ struct Status: Decodable, Sendable, Equatable {
         let buttonUrl: String?
         let dismissible: Bool?
     }
-    let user: User
+    var user: User
     var counts: Counts
     let vuse: String
     /// General app constant: the image for every anonymous "ONVO Guest" asker,
@@ -90,9 +101,6 @@ struct Status: Decodable, Sendable, Equatable {
 
 /// `POST /auth/exists` → `{ exists }`.
 struct ExistsResponse: Decodable, Sendable { let exists: Bool }
-
-/// Generic `{ ok: true }` acknowledgement.
-struct OKResponse: Decodable, Sendable { let ok: Bool }
 
 /// `POST /auth/register/start` → deferred-registration handle.
 struct RegistrationStart: Decodable, Sendable {

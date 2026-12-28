@@ -1,16 +1,39 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import OnvoPlay
 
-/// Supplies tokens to the client and performs session refresh. Implemented by
-/// `Authenticator` (Core/Auth). Kept as a protocol so the networking layer has
-/// no hard dependency on the auth store.
+/// Capture identity and the selected bearer in a single actor call. A
+/// refresh rotates the bearer. An account switch also rotates the epoch.
+struct RequestCredentials: Sendable {
+    let epoch: UUID
+    let access: String?
+    let guest: String?
+    let scope: String?
+}
+
 protocol TokenProviding: AnyObject, Sendable {
-    func accessToken() async -> String?
-    func anonToken() async -> String?
-    /// Rotate the refresh token and return the new access token (single-flight),
-    /// or `nil`/throw if refresh isn't possible.
-    func refreshAccessToken() async throws -> String?
-    /// Refresh failed for good — the user must re-authenticate.
-    func handleAuthFailure() async
+    func credentials() async -> RequestCredentials
+    /// Like `credentials()`, but renews an access token that is about to expire.
+    func freshCredentials() async -> RequestCredentials
+    func refreshAccessToken(for original: RequestCredentials) async throws -> String?
+    func handleAuthFailure(for original: RequestCredentials) async
+    /// The server refuses the whole app here, see `APIErrorCode.regionBlocked`.
+    func regionRefused() async
+}
+
+extension TokenProviding {
+    func freshCredentials() async -> RequestCredentials { await credentials() }
+    func regionRefused() async {}
+}
+
+/// An answer, and whether it is the one of last time.
+struct Reading<Value> {
+    let value: Value
+    let meta: APIMeta?
+    /// Why this comes from the offline cache. Nil when the server sent it now.
+    let failure: APIError?
 }
 
 /// The HTTP core for the onvo API. Mirrors the web `client.ts` contract:
@@ -25,37 +48,34 @@ actor APIClient {
     /// tracks the Xcode version bump automatically — nothing else to edit.
     static let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
 
-    private let baseURL: URL
+    nonisolated let baseURL: URL
     private let session: URLSession
+    /// For large bodies, which can take minutes on a slow connection, and for requests that
+    /// the server works on for up to two minutes before it says anything.
+    private let patientSession: URLSession
+    nonisolated let offlineCache: ResponseCache
     private let decoder: JSONDecoder        // success payloads (snake → camel)
     private let plainDecoder: JSONDecoder   // error envelope (keys verbatim)
     private let encoder: JSONEncoder        // request bodies (camel → snake)
 
+    private let guestPass: GuestPass
     private weak var tokens: TokenProviding?
+    /// Set for a client that keeps its login alive.
+    private let ownTokens: TokenProviding?
 
-    init(baseURL: URL = OnvoConfig.apiBaseURL) {
+    /// - Parameter tokens: signs every request from the first one on. The client keeps it.
+    init(baseURL: URL = OnvoConfig.apiBaseURL, offlineCache: ResponseCache = .shared, guestPass: GuestPass = .shared,
+         tokens: TokenProviding? = nil) {
         self.baseURL = baseURL
+        ownTokens = tokens
+        self.tokens = tokens
+        self.guestPass = guestPass
+        self.offlineCache = offlineCache
 
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
         // Fail fast on an unreachable host so the UI surfaces an error instead of
-        // spinning forever. `waitsForConnectivity` (which silently waits, and pairs
-        // with a 7-day resource timeout) is wrong for interactive auth/requests.
-        config.waitsForConnectivity = false
-        config.timeoutIntervalForResource = 30
-        // Session-wide headers sent on EVERY request: the app version (for
-        // server-side version gating, e.g. update prompts) + platform tag.
-        config.httpAdditionalHeaders = [
-            "Accept": "application/json",
-            "X-Onvo-App-Version": APIClient.appVersion,
-            "X-Onvo-Platform": "ios",
-        ]
-        // Screenshot/demo mode: serve canned fixtures instead of hitting the API,
-        // so the real SwiftUI renders with representative content offline.
-        if DemoMode.isActive {
-            config.protocolClasses = [DemoURLProtocol.self] + (config.protocolClasses ?? [])
-        }
-        self.session = URLSession(configuration: config)
+        // spinning forever.
+        self.session = URLSession(configuration: Self.sessionConfiguration(idle: 20, whole: 30))
+        self.patientSession = URLSession(configuration: Self.sessionConfiguration(idle: 120, whole: 600))
 
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
@@ -69,52 +89,128 @@ actor APIClient {
         self.encoder = JSONEncoder()
     }
 
+    deinit {
+        // Otherwise a session stays in memory for good. Requests that run still finish.
+        session.finishTasksAndInvalidate()
+        patientSession.finishTasksAndInvalidate()
+    }
+
+    /// `idle` limits the silence between two packets, `whole` the entire exchange.
+    static func sessionConfiguration(idle: TimeInterval, whole: TimeInterval) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = idle
+        config.timeoutIntervalForResource = whole
+        // `waitsForConnectivity` (which silently waits, and pairs with a 7-day
+        // resource timeout) is wrong for interactive auth/requests.
+        #if !canImport(FoundationNetworking)
+        config.waitsForConnectivity = false
+        #endif
+        // Session-wide headers sent on EVERY request: the app version (for
+        // server-side version gating, e.g. update prompts) + platform tag.
+        config.httpAdditionalHeaders = [
+            "Accept": "application/json",
+            "X-Onvo-App-Version": APIClient.appVersion,
+            "X-Onvo-Platform": "ios",
+        ]
+        // Screenshot/demo mode: serve canned fixtures instead of hitting the API,
+        // so the real SwiftUI renders with representative content offline.
+        if DemoMode.isActive {
+            config.protocolClasses = [DemoURLProtocol.self] + (config.protocolClasses ?? [])
+        }
+        return config
+    }
+
+    /// For `bearer(refresh:)`.
+    var tokenProvider: TokenProviding? { tokens }
+
     func setTokenProvider(_ provider: TokenProviding) {
         self.tokens = provider
     }
 
     // MARK: - Public request surface
 
-    /// Decode the `data` payload of a success envelope as `T`.
     func request<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> T {
+        try await reading(endpoint, as: type).value
+    }
+
+    /// For answers that must be true now, such as what a read receipt goes out for. It is still
+    /// saved for `cached`, but without a connection this throws.
+    func fresh<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> T {
+        let answer = try await reading(endpoint, as: type)
+        if let failure = answer.failure { throw failure }
+        return answer.value
+    }
+
+    /// The bearer, offline directory and response must belong to the same login.
+    /// Keep disk writes off the request path and serialize them by admission order.
+    func reading<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> Reading<T> {
+        let original = await freshIdentity(for: endpoint)
+        let ticket: ResponseCache.Ticket?
+        if endpoint.cache, endpoint.method == .get, original?.access != nil, let scope = original?.scope {
+            ticket = await offlineCache.begin(cacheKey(endpoint), scope: scope)
+        } else {
+            ticket = nil
+        }
+
+        var admitted: Data?
+        var invalidated = false
+        defer {
+            if let ticket, !invalidated {
+                let bytes = admitted
+                Task { [offlineCache] in await offlineCache.finish(ticket, data: bytes) }
+            }
+        }
+
         do {
-            let (data, _) = try await perform(endpoint)
-            let value = try decodeEnvelope(T.self, from: data)
-            if endpoint.cache { let key = cacheKey(endpoint); Task { await ResponseCache.shared.write(key, data) } }
-            return value
-        } catch let error as APIError where endpoint.cache && error.rawCode == networkErrorCode {
-            if let cached = await ResponseCache.shared.read(cacheKey(endpoint)),
-               let value = try? decodeEnvelope(T.self, from: cached) {
-                return value
+            let (data, _) = try await perform(endpoint, original: original)
+            let env = try decodeFullEnvelope(type, from: data)
+            admitted = data
+            return Reading(value: env.data, meta: env.meta, failure: nil)
+        } catch let error as APIError {
+            if let ticket, [401, 403, 404, 451].contains(error.httpStatus) {
+                invalidated = true
+                await offlineCache.finish(ticket, data: nil, invalidate: true)
+            }
+            if error.httpStatus == 0, error.rawCode == networkErrorCode, ticket != nil,
+               let value = await readCache(endpoint, as: type, original: original) {
+                return Reading(value: value.data, meta: value.meta, failure: error)
             }
             throw error
         }
     }
 
-    /// Decode `data` plus the `meta` envelope — for bare-array list endpoints
-    /// whose pagination cursor lives in `meta` rather than in the body.
-    func requestWithMeta<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> (T, APIMeta?) {
-        do {
-            let (data, _) = try await perform(endpoint)
-            let env = try decodeFullEnvelope(T.self, from: data)
-            if endpoint.cache { let key = cacheKey(endpoint); Task { await ResponseCache.shared.write(key, data) } }
-            return (env.data, env.meta)
-        } catch let error as APIError where endpoint.cache && error.rawCode == networkErrorCode {
-            if let cached = await ResponseCache.shared.read(cacheKey(endpoint)),
-               let env = try? decodeFullEnvelope(T.self, from: cached) {
-                return (env.data, env.meta)
-            }
-            throw error
-        }
-    }
-
-    /// Read the cached value for a cacheable endpoint WITHOUT touching the network
-    /// — for stale-while-revalidate: a screen shows this instantly, then calls
-    /// `request` to revalidate underneath. Returns nil if there's no fresh-enough
-    /// cache or it no longer decodes.
+    /// For signed-in screens that paint a last-known value before revalidating.
     func cached<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async -> T? {
-        guard endpoint.cache, let data = await ResponseCache.shared.read(cacheKey(endpoint)) else { return nil }
-        return try? decodeEnvelope(T.self, from: data)
+        let original = await identity(for: endpoint)
+        return await readCache(endpoint, as: type, original: original)?.data
+    }
+
+    private func readCache<T: Decodable>(_ endpoint: Endpoint, as type: T.Type,
+                                         original: RequestCredentials?) async -> APIEnvelope<T>? {
+        guard endpoint.cache, endpoint.method == .get, let original, original.access != nil,
+              let scope = original.scope,
+              let data = await offlineCache.read(cacheKey(endpoint), scope: scope),
+              await tokens?.credentials().epoch == original.epoch, !Task.isCancelled else { return nil }
+        return try? decodeFullEnvelope(type, from: data)
+    }
+
+    private func identity(for endpoint: Endpoint) async -> RequestCredentials? {
+        if endpoint.auth == .none { return nil }
+        return await tokens?.credentials()
+    }
+
+    /// Routes that guests can use too answer an expired token as if nobody were signed in,
+    /// without a 401, so the token has to be renewed before the request.
+    private func freshIdentity(for endpoint: Endpoint) async -> RequestCredentials? {
+        if endpoint.auth == .none { return nil }
+        return await tokens?.freshCredentials()
+    }
+
+    private func ensureCurrent(_ original: RequestCredentials?) async throws {
+        try Task.checkCancellation()
+        if let original, await tokens?.credentials().epoch != original.epoch { throw CancellationError() }
     }
 
     /// Wire value of a transport/connectivity failure (see `APIError.transport`).
@@ -134,51 +230,101 @@ actor APIClient {
     /// or similar). Still validates the success/error envelope.
     @discardableResult
     func send(_ endpoint: Endpoint) async throws -> Bool {
-        let (data, _) = try await perform(endpoint)
+        let (data, _) = try await perform(endpoint, original: await freshIdentity(for: endpoint))
         // Tolerate any/empty data shape.
         _ = try? decodeFullEnvelope(AnyCodable.self, from: data)
         return true
     }
 
+    /// Asks for a grant as the guest of this device. No other request carries a cookie.
+    func requestAsGuest<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> T {
+        let (data, http) = try await guestPass.present { cookie in
+            var request = try await self.buildRequest(endpoint, original: nil)
+            request.httpShouldHandleCookies = false
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+            do {
+                let (data, response) = try await self.session.data(for: request, delegate: RedirectRefusal())
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                return ((data, http), http.value(forHTTPHeaderField: "Set-Cookie"))
+            } catch {
+                try Task.checkCancellation()
+                throw APIError.transport(error)
+            }
+        }
+        guard (200..<300).contains(http.statusCode) else { throw decodeError(from: data, status: http.statusCode) }
+        return try decodeFullEnvelope(type, from: data).data
+    }
+
     // MARK: - Core
 
-    private func perform(_ endpoint: Endpoint, isRetry: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        let request = try await buildRequest(endpoint)
+    private func perform(_ endpoint: Endpoint, original: RequestCredentials?,
+                         isRetry: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        try await ensureCurrent(original)
+        let request = try buildRequest(endpoint, original: original)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            let isPatient = endpoint.isSlow || (request.httpBody?.count ?? 0) > 256 * 1024
+            // The API never redirects. A network that does would get the token and the body.
+            (data, response) = try await (isPatient ? patientSession : session).data(for: request, delegate: RedirectRefusal())
         } catch {
+            try await ensureCurrent(original)
             throw APIError.transport(error)
         }
+        try await ensureCurrent(original)
         guard let http = response as? HTTPURLResponse else {
             throw APIError(httpStatus: 0, rawCode: "internal_error", message: "Malformed response.")
         }
 
-        if (200..<300).contains(http.statusCode) {
-            return (data, http)
-        }
+        if (200..<300).contains(http.statusCode) { return (data, http) }
 
         let apiError = decodeError(from: data, status: http.statusCode)
+        if http.statusCode == 451 { await tokens?.regionRefused() }
+        guard http.statusCode == 401, !isRetry else { throw apiError }
+        return try await perform(endpoint, original: try await renew(original, after: apiError), isRetry: true)
+    }
 
-        // Transparent refresh-and-retry, once, on a recoverable 401.
-        if http.statusCode == 401, !isRetry, apiError.shouldAttemptRefresh,
-           endpoint.auth != .none, let tokens {
-            do {
-                if let _ = try await tokens.refreshAccessToken() {
-                    return try await perform(endpoint, isRetry: true)
-                }
-                // Refresh returned nil — no refresh token to use; genuinely signed out.
-                await tokens.handleAuthFailure()
-            } catch let refreshError {
-                // Hard-logout ONLY when the server definitively REJECTED the refresh
-                // token (invalid/expired). A transport/timeout/5xx failure is
-                // transient — keep the session so we never sign the user out merely
-                // because the server was unreachable.
-                if Self.isAuthRejection(refreshError) { await tokens.handleAuthFailure() }
-            }
+    /// New credentials of the same login after a 401, or the reason why there are none.
+    private func renew(_ original: RequestCredentials?, after apiError: APIError) async throws -> RequestCredentials {
+        guard apiError.shouldAttemptRefresh, let original, original.access != nil, let tokens else { throw apiError }
+
+        // A resource may still refuse access after a successful refresh. Only
+        // rejection of the refresh itself should invalidate the login.
+        let rotated: String?
+        do {
+            rotated = try await tokens.refreshAccessToken(for: original)
+        } catch {
+            if Self.isAuthRejection(error) { await tokens.handleAuthFailure(for: original) }
+            throw error
         }
+        guard rotated != nil else {
+            await tokens.handleAuthFailure(for: original)
+            throw apiError
+        }
+        let retry = await tokens.credentials()
+        guard retry.epoch == original.epoch, retry.access != nil else { throw CancellationError() }
+        return retry
+    }
 
-        throw apiError
+    /// Opens a route that keeps sending. Signs the request like any other and refreshes an
+    /// expired token once. Every other status is left to the caller.
+    func open(_ endpoint: Endpoint, over transport: any EventStreamTransport) async throws -> EventStreamAnswer {
+        let original = await freshIdentity(for: endpoint)
+        let first = try await openOnce(endpoint, original: original, over: transport)
+        guard first.http.statusCode == 401 else { return first }
+        let retry = try await renew(original, after: decodeError(from: try await first.body(), status: 401))
+        let second = try await openOnce(endpoint, original: retry, over: transport)
+        guard second.http.statusCode == 401 else { return second }
+        throw decodeError(from: try await second.body(), status: 401)
+    }
+
+    private func openOnce(_ endpoint: Endpoint, original: RequestCredentials?,
+                          over transport: any EventStreamTransport) async throws -> EventStreamAnswer {
+        try await ensureCurrent(original)
+        var request = try buildRequest(endpoint, original: original)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let answer = try await transport.open(request)
+        try await ensureCurrent(original)
+        return answer
     }
 
     /// True only for a server response that *definitively rejects the credentials*
@@ -189,7 +335,11 @@ actor APIClient {
         return e.httpStatus == 401 || e.httpStatus == 403 || e.code == .unauthorized || e.code == .tokenExpired
     }
 
-    private func buildRequest(_ endpoint: Endpoint) async throws -> URLRequest {
+    private func buildRequest(_ endpoint: Endpoint, original: RequestCredentials?) throws -> URLRequest {
+        // Names and numbers in a path can come from a link. None may lead to another route.
+        guard !endpoint.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw APIError(httpStatus: 0, rawCode: "invalid_request", message: "Bad path.")
+        }
         var components = URLComponents(
             url: baseURL.appendingPathComponent(endpoint.path),
             resolvingAgainstBaseURL: false
@@ -198,7 +348,12 @@ actor APIClient {
             guard let value else { return nil }
             return URLQueryItem(name: key, value: value)
         }
-        if !items.isEmpty { components?.queryItems = items }
+        if !items.isEmpty {
+            components?.queryItems = items
+            // URLComponents leaves a plus sign as it is, and the server reads it as a space.
+            let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            components?.percentEncodedQuery = query
+        }
 
         guard let url = components?.url else {
             throw APIError(httpStatus: 0, rawCode: "invalid_request", message: "Bad URL for \(endpoint.path).")
@@ -217,13 +372,11 @@ actor APIClient {
         case .none:
             break
         case .user:
-            if let token = await tokens?.accessToken() {
+            if let token = original?.access {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
         case .anonOrUser:
-            var token = await tokens?.accessToken()
-            if token == nil { token = await tokens?.anonToken() }
-            if let token {
+            if let token = original?.access ?? original?.guest {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
         }
@@ -231,10 +384,6 @@ actor APIClient {
     }
 
     // MARK: - Decoding
-
-    private func decodeEnvelope<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try decodeFullEnvelope(type, from: data).data
-    }
 
     private func decodeFullEnvelope<T: Decodable>(_ type: T.Type, from data: Data) throws -> APIEnvelope<T> {
         do {
@@ -247,7 +396,7 @@ actor APIClient {
     private func decodeError(from data: Data, status: Int) -> APIError {
         if let env = try? plainDecoder.decode(APIErrorEnvelope.self, from: data) {
             return APIError(httpStatus: status, rawCode: env.error.code,
-                            message: env.error.message,
+                            message: env.error.message ?? HTTPURLResponse.localizedString(forStatusCode: status),
                             details: env.error.details?.mapValues(\.value))
         }
         return APIError(httpStatus: status, rawCode: fallbackCode(for: status),

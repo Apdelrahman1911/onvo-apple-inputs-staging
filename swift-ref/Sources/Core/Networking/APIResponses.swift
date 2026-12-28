@@ -1,7 +1,6 @@
 import Foundation
 
-// Small response payloads shared across domain APIs. Decoded with
-// `convertFromSnakeCase` (so `blocked_words` → `blockedWords`, etc.).
+// Small answers and bodies that several namespaces share.
 
 struct LikedResponse: Decodable, Sendable { let liked: Bool }
 struct BookmarkedResponse: Decodable, Sendable { let bookmarked: Bool }
@@ -9,11 +8,10 @@ struct FollowingResponse: Decodable, Sendable {
     let following: Bool
     let requested: Bool?
 }
-struct CountResponse: Decodable, Sendable { let count: Int }
 struct AvailableResponse: Decodable, Sendable { let available: Bool }
 struct ReportedResponse: Decodable, Sendable { let reported: Bool }
 
-/// Stripe billing portal link for existing web subscriptions.
+/// A page on the web to open: the billing portal or a checkout.
 struct LinkResponse: Decodable, Sendable { let url: String }
 
 /// `{ blocked_words }`.
@@ -71,11 +69,18 @@ struct RepostResponse: Decodable, Sendable {
 /// `PUT settings/og` → `{ ok, og }`.
 struct OgResponse: Decodable, Sendable { let ok: Bool; let og: OgPrefs? }
 
-// Common numeric-id request bodies (wire-exact snake field names).
-struct MessageIdBody: Encodable { let message_id: Int }
-struct IdsBody: Encodable { let ids: [Int] }
+// Bodies carry ids as numbers.
+struct MessageIdBody: Encodable {
+    let message_id: Int
+    init(_ id: String) throws { message_id = try id.wireID() }
+}
+
+struct IdsBody: Encodable {
+    let ids: [Int]
+    init(_ ids: [String]) throws { self.ids = try ids.map { try $0.wireID() } }
+}
 
 extension String {
-    /// Coerce a string id to the numeric form the API expects in request bodies.
+    /// Old form of `wireID()`. It turns a wrong id into 0.
     var numericId: Int { Int(self) ?? 0 }
 }

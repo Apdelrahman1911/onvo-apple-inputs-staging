@@ -1,67 +1,40 @@
 import Foundation
 
-/// Likes + bookmarks (web `engage.ts`). Numeric `message_id` in the body.
+/// What a person does with a post in one tap. Every call can be repeated safely.
 struct EngageAPI: Sendable {
     let client: APIClient
 
-    func like(messageId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.post("likes", body: MessageIdBody(message_id: messageId.numericId)))
-        return r.liked
-    }
-    func unlike(messageId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.delete("likes", body: MessageIdBody(message_id: messageId.numericId)))
-        return r.liked
-    }
-    func bookmark(messageId: String) async throws -> Bool {
-        let r: BookmarkedResponse = try await client.request(.post("bookmarks", body: MessageIdBody(message_id: messageId.numericId)))
-        return r.bookmarked
-    }
-    func unbookmark(messageId: String) async throws -> Bool {
-        let r: BookmarkedResponse = try await client.request(.delete("bookmarks", body: MessageIdBody(message_id: messageId.numericId)))
-        return r.bookmarked
-    }
-}
-
-/// Follow / unfollow (web `follow.ts`). `target` is a user id or username.
-struct FollowAPI: Sendable {
-    let client: APIClient
-
-    func setFollowing(_ follow: Bool, target: String) async throws -> FollowingResponse {
-        let body = TargetBody(target: target)
-        if follow { return try await client.request(.post("follows", body: body)) }
-        return try await client.request(.delete("follows", body: body))
+    func setLiked(_ liked: Bool, messageId: String) async throws -> Bool {
+        let body = try MessageIdBody(messageId)
+        let answer: LikedResponse = try await client.request(liked ? .post("likes", body: body) : .delete("likes", body: body))
+        return answer.liked
     }
 
-    func requests(cursor: String? = nil) async throws -> ArrayPage<Author> {
-        let (items, meta): ([Author], APIMeta?) = try await client.requestWithMeta(
-            .get("follow-requests", query: ["cursor": cursor, "limit": "30"]))
-        return ArrayPage(items: items, nextCursor: meta?.cursor, hasMore: meta?.hasMore ?? false)
+    func setBookmarked(_ bookmarked: Bool, messageId: String) async throws -> Bool {
+        let body = try MessageIdBody(messageId)
+        let answer: BookmarkedResponse = try await client.request(
+            bookmarked ? .post("bookmarks", body: body) : .delete("bookmarks", body: body))
+        return answer.bookmarked
     }
 
-    enum Action: String, Sendable {
-        case approve = "follow-requests/approve"
-        case decline = "follow-requests/decline"
-        case remove = "followers/remove"
+    func setReposted(_ reposted: Bool, messageId: String) async throws {
+        if reposted {
+            try await client.send(.post("messages/repost", body: try MessageIdBody(messageId)))
+        } else {
+            try await client.send(.delete("messages/\(messageId)/reposts"))
+        }
     }
 
-    func review(_ action: Action, target: String) async throws {
-        _ = try await client.send(.post(action.rawValue, body: TargetBody(target: target)))
+    /// Without text this is a plain repost. `photo` is the file id of an upload of the kind
+    /// `MessageDraft.photoKind` and needs a text beside it. The server takes no game and no film
+    /// in a quote.
+    func quote(messageId: String, body: String?, photo: String? = nil) async throws -> RepostResponse {
+        let hasText = body?.contains { !$0.isWhitespace } ?? false
+        guard photo == nil || hasText else {
+            // The server would repost and drop the photo without a word.
+            throw APIError(httpStatus: 0, rawCode: "invalid_request", message: "A photo in a quote needs a text")
+        }
+        return try await client.request(.post("messages/repost", body: MessageDraft(
+            message_id: try messageId.wireID(), body: body, attachment: photo.map(PostAttachment.photo))))
     }
-
-    private struct TargetBody: Encodable { let target: String }
-}
-
-/// Abuse reports (web `reports.ts`).
-struct ReportsAPI: Sendable {
-    let client: APIClient
-
-    enum Target: String, Sendable { case message, user, story, post }
-
-    @discardableResult
-    func submit(targetType: Target, targetId: String, reason: String? = nil, note: String? = nil) async throws -> Bool {
-        let r: ReportedResponse = try await client.request(.post("reports", body: Body(
-            target_type: targetType.rawValue, target_id: targetId.numericId, reason: reason, note: note)))
-        return r.reported
-    }
-    private struct Body: Encodable { let target_type: String; let target_id: Int; let reason: String?; let note: String? }
 }

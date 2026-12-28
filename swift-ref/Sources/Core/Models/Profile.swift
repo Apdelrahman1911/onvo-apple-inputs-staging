@@ -1,167 +1,168 @@
 import Foundation
 
-/// Social link kinds (`models.ts` LinkType). Each maps to a label + URL prefix.
-enum LinkType: String, Codable, Sendable, CaseIterable {
-    case ig, tw, tk, yt, sp, gh, ln, fb, sc, pt, sn, rd, wa, bh, an, gm
+/// How the page of an account is drawn.
+enum ProfileSkin: String, Codable, Sendable, CaseIterable { case classic, gamer }
 
-    var label: String {
-        switch self {
-        case .ig: "Instagram"; case .tw: "X"; case .tk: "TikTok"; case .yt: "YouTube"
-        case .sp: "Spotify"; case .gh: "GitHub"; case .ln: "LinkedIn"; case .fb: "Facebook"
-        case .sc: "SoundCloud"; case .pt: "Pinterest"; case .sn: "Snapchat"; case .rd: "Reddit"
-        case .wa: "WhatsApp"; case .bh: "Behance"; case .an: "Anghami"; case .gm: "Email"
-        }
+/// One way the public page can look: a picture of this very page, drawn by the server.
+/// One that this build does not know is skipped.
+struct ProfileLook: Decodable, Sendable, Equatable, Identifiable {
+    struct Words: Decodable, Sendable, Equatable {
+        let en: String
+        let ar: String
+
+        func shown(in language: AppLocale = .current) -> String { language == .ar ? ar : en }
     }
-    var prefix: String {
-        switch self {
-        case .ig: "https://instagram.com/"; case .tw: "https://x.com/"
-        case .tk: "https://tiktok.com/@"; case .yt: "https://youtube.com/@"
-        case .sp: "https://open.spotify.com/user/"; case .gh: "https://github.com/"
-        case .ln: "https://linkedin.com/in/"; case .fb: "https://facebook.com/"
-        case .sc: "https://soundcloud.com/"; case .pt: "https://pinterest.com/"
-        case .sn: "https://snapchat.com/add/"; case .rd: "https://reddit.com/user/"
-        case .wa: "https://wa.me/"; case .bh: "https://behance.net/"
-        case .an: "https://anghami.com/"; case .gm: "mailto:"
-        }
+
+    struct Picture: Decodable, Sendable, Equatable {
+        let url: String
+        let width: Double
+        let height: Double
+
+        var ratio: Double { width > 0 && height > 0 ? width / height : 0.8 }
     }
-    var symbol: String {
-        switch self {
-        case .gm: "envelope"
-        case .wa: "message"
-        default: "link"
-        }
-    }
+
+    let skin: ProfileSkin
+    let name: Words
+    let about: Words
+    let image: Picture
+
+    var id: ProfileSkin { skin }
 }
 
-struct ProfileLink: Identifiable, Sendable, Equatable {
-    let id: String
-    let type: LinkType
-    let url: String
+/// What stands at the top of a profile: nothing, the pinned game, or a picture.
+enum ProfileHeader: String, Codable, Sendable, CaseIterable { case none, game, image }
 
-    /// Best-effort tappable URL. People routinely save links without a scheme
-    /// ("x.com/foo") or as a bare handle, and `URL(string:)` then produces a
-    /// scheme-less relative URL that silently fails to open. Prepend `https://`
-    /// (or `mailto:` for email) when no scheme is present so the link works.
-    var resolvedURL: URL? {
-        let raw = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return nil }
-        if raw.contains("://") || raw.hasPrefix("mailto:") { return URL(string: raw) }
-        if type == .gm { return URL(string: "mailto:" + raw) }
-        return URL(string: "https://" + raw)
-    }
-}
-
-/// Full profile (`models.ts` Profile = Author + extras). Decoded from the
-/// `GET users/:id` wire shape (counts.posts → threads, viewer flags flattened).
-/// `isSelf` is set by the caller against the current user.
+/// `GET users/:id`.
 struct Profile: Identifiable, Sendable, Equatable {
-    let id: String
-    let username: String
-    let displayName: String?
-    let avatarUrl: String?
-    /// 400×400 companion from the API — always populated alongside
-    /// `avatarUrl`. Optional to stay compatible with stale cached
-    /// responses that predate the field.
-    let avatarUrlLarge: String?
-    let isVerified: Bool
-    let bio: String?
+    enum Status: String, Codable, Sendable { case active, suspended, deactivated, deleted }
+
+    /// The person as lists show them, with the relationship filled in.
+    private(set) var author: Author
+    let status: Status
     let givenName: String?
     let country: String?
     let gender: String?
     let tagline: String?
     let plusActive: Bool
-    var counts: Counts
+    let skin: ProfileSkin
+    /// With `.game` only the creator’s pinned game can supply the cover.
+    let header: ProfileHeader
+    let headerUrl: String?
+    let smallAvatar: Bool
+    /// A story the viewer can open.
+    let storyId: String?
+    let createdAt: String?
     var links: [ProfileLink]
-    var isPrivate: Bool = false
-    var followRequested: Bool = false
-    var isFollowing: Bool
+    var counts: Counts
+    var isPrivate: Bool
+    private(set) var follow: FollowState
+    /// The viewer blocked this account. The API calls it muted.
     var isMuted: Bool
-    var isSelf: Bool
+    /// This account waits for the viewer to join its crew.
+    var invitesToCrew = false
+    /// Set by the screen. The server does not say it.
+    var isSelf = false
 
     struct Counts: Sendable, Equatable {
-        var followers: Int
-        var following: Int
-        var threads: Int
+        var followers = 0
+        var following = 0
+        /// Own posts and answers. Zero for accounts from before it was counted.
+        var posts = 0
+    }
+
+    var id: String { author.id }
+    var username: String { author.username }
+    var displayName: String? { author.displayName }
+    var avatarUrl: String? { author.avatarUrl }
+    var avatarUrlLarge: String? { author.avatarUrlLarge }
+    var isVerified: Bool { author.isVerified }
+    var bio: String? { author.bio }
+    var isFollowing: Bool { follow == .following }
+    var followRequested: Bool { follow == .requested }
+
+    /// What the viewer gets to see below the header.
+    enum Access: Sendable, Equatable { case open, blocked, locked(requested: Bool) }
+
+    var access: Access {
+        if isSelf { return .open }
+        if isMuted { return .blocked }
+        return isLocked ? .locked(requested: followRequested) : .open
     }
 
     var isLocked: Bool { isPrivate && !isSelf && !isFollowing }
 
-    mutating func applyFollow(following: Bool, requested: Bool) {
-        if following != isFollowing {
-            counts.followers = max(0, counts.followers + (following ? 1 : -1))
-        }
-        isFollowing = following
-        followRequested = requested && !following
-        if followRequested { isPrivate = true }
-    }
-
-    var author: Author {
-        Author(id: id, username: username, displayName: displayName,
-               avatarUrl: avatarUrl, avatarUrlLarge: avatarUrlLarge,
-               isVerified: isVerified, bio: bio)
+    /// Shows a tap at once, and the answer of the server after it.
+    mutating func apply(_ next: FollowState) {
+        if next == .following, follow != .following { counts.followers += 1 }
+        if next != .following, follow == .following { counts.followers = max(0, counts.followers - 1) }
+        follow = next
+        author.isFollowing = next == .following
+        author.followRequested = next == .requested
+        // Only private accounts answer with a request.
+        if next == .requested { isPrivate = true }
     }
 }
 
 extension Profile: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case id, username, displayName, avatarUrl, avatarUrlLarge, isVerified, bio
-        case givenName, country, gender, tagline, plusActive, counts, viewer, links, isPrivate
+        case status, givenName, country, gender, tagline, plusActive, profileSkin, profileHeader, headerUrl
+        case smallAvatar, storyId, createdAt, links, counts, isPrivate, viewer
     }
-    private struct WireCounts: Decodable { let followers: Int?; let following: Int?; let posts: Int?; let threads: Int? }
-    private struct WireViewer: Decodable { let isFollowing: Bool?; let isMuted: Bool?; let followRequested: Bool? }
-    private struct WireLink: Decodable {
-        let id: String; let type: String; let url: String
-        enum CodingKeys: String, CodingKey { case id, type, url }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decodeFlexibleID(forKey: .id)
-            type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
-            url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        }
+
+    init(from decoder: Decoder) throws {
+        author = try Author(from: decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = c.read(.status, or: .active)
+        givenName = c.readText(.givenName)
+        country = c.readText(.country)
+        gender = c.readText(.gender).flatMap { ["male", "female"].contains($0) ? $0 : nil }
+        tagline = c.readText(.tagline)
+        plusActive = c.read(.plusActive, or: false)
+        skin = c.read(.profileSkin, or: .classic)
+        header = c.read(.profileHeader, or: .game)
+        headerUrl = c.readText(.headerUrl)
+        smallAvatar = c.read(.smallAvatar, or: false)
+        storyId = c.readID(.storyId)
+        createdAt = c.read(.createdAt)
+        links = c.readList(.links)
+        counts = c.read(.counts, or: Counts())
+        isPrivate = c.read(.isPrivate, or: false)
+        let viewer: Viewer? = c.read(.viewer)
+        follow = FollowState(following: viewer?.isFollowing ?? false, requested: viewer?.followRequested ?? false)
+        isMuted = viewer?.isMuted ?? false
+        invitesToCrew = viewer?.crewInvited ?? false
+        author.isFollowing = follow == .following
+        author.followRequested = follow == .requested
     }
+
+    private struct Viewer: Decodable {
+        let isFollowing: Bool?
+        let followRequested: Bool?
+        let isMuted: Bool?
+        let crewInvited: Bool?
+    }
+}
+
+extension Profile.Counts: Decodable {
+    private enum CodingKeys: String, CodingKey { case followers, following, posts }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        followers = c.read(.followers, or: 0)
+        following = c.read(.following, or: 0)
+        posts = c.read(.posts, or: 0)
+    }
+}
+
+/// A link of a type this build does not know is skipped.
+extension ProfileLink: Decodable {
+    private enum CodingKeys: String, CodingKey { case id, type, url, title }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeFlexibleID(forKey: .id)
-        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
-        displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
-        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
-        avatarUrlLarge = try c.decodeIfPresent(String.self, forKey: .avatarUrlLarge)
-        isVerified = try c.decodeIfPresent(Bool.self, forKey: .isVerified) ?? false
-        bio = try c.decodeIfPresent(String.self, forKey: .bio)
-        givenName = try c.decodeIfPresent(String.self, forKey: .givenName)
-        country = try c.decodeIfPresent(String.self, forKey: .country)
-        gender = try c.decodeIfPresent(String.self, forKey: .gender)
-        tagline = try c.decodeIfPresent(String.self, forKey: .tagline)
-        plusActive = try c.decodeIfPresent(Bool.self, forKey: .plusActive) ?? false
-
-        let wc = try c.decodeIfPresent(WireCounts.self, forKey: .counts)
-        counts = Counts(followers: wc?.followers ?? 0,
-                        following: wc?.following ?? 0,
-                        threads: wc?.threads ?? wc?.posts ?? 0)
-
-        let wv = try c.decodeIfPresent(WireViewer.self, forKey: .viewer)
-        isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
-        followRequested = wv?.followRequested ?? false
-        isFollowing = wv?.isFollowing ?? false
-        isMuted = wv?.isMuted ?? false
-        isSelf = false
-
-        let wl = try c.decodeIfPresent([WireLink].self, forKey: .links) ?? []
-        links = wl.compactMap { raw in
-            guard let t = LinkType(rawValue: raw.type) else { return nil }
-            return ProfileLink(id: raw.id, type: t, url: raw.url)
-        }
+        type = try c.decode(LinkType.self, forKey: .type)
+        url = try c.decode(String.self, forKey: .url)
+        title = c.readText(.title)
     }
-}
-
-/// Account view of the signed-in user (built from SettingsInfo).
-struct Account: Sendable, Equatable {
-    var username: String
-    var email: String
-    var phone: String?
-    var gender: String
-    var country: String
-    var oauth: OAuth
-    struct OAuth: Sendable, Equatable { var google: Bool; var apple: Bool; var twitter: Bool }
 }

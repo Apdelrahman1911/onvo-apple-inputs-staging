@@ -1,95 +1,100 @@
 import Foundation
 
-/// A page of adapted `Story` models plus the offset cursor + `has_more` for the
-/// story tray's load-on-scroll. (`ArrayPage` requires `Decodable` items; `Story`
-/// is adapted from `ApiStory`, so it gets its own page type.)
-struct StoriesPage: Sendable {
-    let items: [Story]
-    let nextCursor: String?
-    let hasMore: Bool
-}
-
-/// Stories: list/create/remove, views, likes, likers, and comments
-/// (web `stories.ts`). `view` is anon-allowed. Raw DTOs are adapted to models.
+/// Stories live for a day, with a plan up to three. Guests can read them, everything else needs an account.
 struct StoriesAPI: Sendable {
     let client: APIClient
 
-    /// One page of the story tray. The backend orders following-first, then the
-    /// rest of the platform, with already-seen stories trailing; `meta` carries the
-    /// offset cursor + `has_more` for load-on-scroll. (`Story` is adapted from the
-    /// DTO, so it isn't `Decodable` — hence a dedicated page type, not `ArrayPage`.)
-    func list(cursor: String? = nil, limit: Int = 12) async throws -> StoriesPage {
-        let (dtos, meta): ([ApiStory], APIMeta?) = try await client.requestWithMeta(
-            .get("stories", query: ["cursor": cursor, "limit": String(limit)], auth: .anonOrUser))
-        return StoriesPage(items: dtos.map { $0.toStory() }, nextCursor: meta?.cursor, hasMore: meta?.hasMore ?? false)
+    // MARK: Reading
+    // Guests read without a token. Older servers take the one of a guest for a member with a broken number.
+
+    /// People the viewer follows come first, and stories already seen come last. With `tray` a server that
+    /// has to cut the list sends whole people instead, and no next page.
+    static let tray = Endpoint.get("stories", query: ["limit": "200", "tray": "1"], cache: true)
+
+    func tray() async throws -> ArrayPage<Story> { try await client.array(Self.tray) }
+
+    /// One story, with the others of that person when the server knows how to add them.
+    func series(storyId: String) async throws -> StorySeries {
+        try await client.request(.get("stories/\(storyId)", query: ["series": "1"]))
     }
 
-    /// A single story by id — used to deep-link a story-activity push into the
-    /// viewer. Anon-allowed, mirroring `view`. Same DTO shape as `list`.
-    func get(storyId: String) async throws -> Story {
-        let dto: ApiStory = try await client.request(.get("stories/\(storyId)", auth: .anonOrUser))
-        return dto.toStory()
-    }
-
+    /// People who saw the viewer's own story. Empty for the stories of others.
     func viewers(storyId: String) async throws -> [StoryViewer] {
-        let dtos: [StoryViewerDTO] = try await client.request(.get("stories/viewers", query: ["story_id": storyId]))
-        return dtos.map { $0.toViewer() }
+        try await client.array(.get("stories/viewers", query: ["story_id": storyId])).items
     }
 
+    /// People who liked the viewer's own story, newest first. Empty for the stories of others.
+    func likes(storyId: String) async throws -> [StoryViewer] {
+        try await client.array(.get("stories/\(storyId)/likers")).items
+    }
+
+    func likers(storyId: String) async throws -> [Author] { try await likes(storyId: storyId).compactMap(\.user) }
+
+    func comments(storyId: String) async throws -> [StoryComment] {
+        try await client.array(.get("stories/\(storyId)/comments")).items
+    }
+
+    // MARK: Writing
+
+    /// Counts a view. The server does not count guests.
     func view(storyId: String) async throws {
-        _ = try await client.send(.post("stories/views", body: IdNumBody(id: storyId.numericId), auth: .anonOrUser))
+        try await client.send(.post("stories/views", body: ["id": try storyId.wireID()]))
     }
 
-    /// Publish a story. Prefer `uploadId` (the file_id from the CDN upload
-    /// response) — the API resolves it via Oblien with a namespace + kind
-    /// check. `imageUrl` remains accepted as the legacy path.
-    func create(imageUrl: String? = nil, uploadId: String? = nil,
-                imageId: String? = nil, caption: String? = nil) async throws -> String {
-        let r: IdResponse = try await client.request(.post("stories", body: CreateBody(
-            image_url: imageUrl, upload_id: uploadId, image_id: imageId, caption: caption)))
-        return r.id
+    /// Answers with the id. 429 when all places are taken.
+    func create(_ draft: NewStory) async throws -> String {
+        let answer: IdResponse = try await client.request(.post("stories", body: draft))
+        return answer.id
+    }
+
+    /// All of them or none. Answers with the ids in the same order. Older servers do not have this address.
+    func create(_ photos: NewPhotoStories) async throws -> [String] {
+        struct Answer: Decodable, Sendable { let ids: [String] }
+        let answer: Answer = try await client.request(.post("stories/batch", body: photos))
+        return answer.ids
+    }
+
+    /// Nil takes the caption away.
+    func editCaption(storyId: String, caption: String?) async throws {
+        struct Body: Encodable {
+            let caption: String?
+            enum CodingKeys: String, CodingKey { case caption }
+
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(caption, forKey: .caption)
+            }
+        }
+        try await client.send(.patch("stories/\(storyId)", body: Body(caption: caption)))
     }
 
     func remove(storyId: String) async throws {
-        _ = try await client.send(.delete("stories", body: IdNumBody(id: storyId.numericId)))
+        try await client.send(.delete("stories", body: ["id": try storyId.wireID()]))
     }
 
-    func editCaption(storyId: String, caption: String) async throws {
-        _ = try await client.send(.patch("stories/\(storyId)", body: CaptionBody(caption: caption)))
+    func setLiked(_ liked: Bool, storyId: String) async throws -> Bool {
+        try await like(liked, "stories/\(storyId)/likes")
     }
 
-    func like(storyId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.post("stories/\(storyId)/likes"))
-        return r.liked
-    }
-    func unlike(storyId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.delete("stories/\(storyId)/likes"))
-        return r.liked
-    }
-    func likers(storyId: String) async throws -> [Author] {
-        try await client.request(.get("stories/\(storyId)/likers"))
+    /// Answers a story in private, as a message to its author.
+    func reply(to story: Story, body: String, clientID: String) async throws -> SentMessage {
+        try await DirectAPI(client: client).send(DirectMessageDraft(
+            client_id: clientID, recipient_id: try story.user.id.wireID(), body: body, story_id: try story.id.wireID()))
     }
 
-    func comments(storyId: String) async throws -> [StoryComment] {
-        try await client.request(.get("stories/\(storyId)/comments"))
-    }
+    /// `parentCommentId` is a comment on the story itself. A reply to a reply is refused.
     func addComment(storyId: String, body: String, parentCommentId: String? = nil, isAnonymous: Bool = false) async throws -> StoryComment {
-        try await client.request(.post("stories/\(storyId)/comments", body: CommentBody(
-            body: body, parent_comment_id: parentCommentId.map { $0.numericId }, is_anonymous: isAnonymous)))
-    }
-    func likeComment(commentId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.post("stories/comments/\(commentId)/likes"))
-        return r.liked
-    }
-    func unlikeComment(commentId: String) async throws -> Bool {
-        let r: LikedResponse = try await client.request(.delete("stories/comments/\(commentId)/likes"))
-        return r.liked
+        struct Body: Encodable { let body: String; let parent_comment_id: Int?; let is_anonymous: Bool }
+        return try await client.request(.post("stories/\(storyId)/comments", body: Body(
+            body: body, parent_comment_id: try parentCommentId?.wireID(), is_anonymous: isAnonymous)))
     }
 
-    private struct IdNumBody: Encodable { let id: Int }
-    private struct CreateBody: Encodable {
-        let image_url: String?; let upload_id: String?; let image_id: String?; let caption: String?
+    func setCommentLiked(_ liked: Bool, commentId: String) async throws -> Bool {
+        try await like(liked, "stories/comments/\(commentId)/likes")
     }
-    private struct CaptionBody: Encodable { let caption: String }
-    private struct CommentBody: Encodable { let body: String; let parent_comment_id: Int?; let is_anonymous: Bool }
+
+    private func like(_ liked: Bool, _ path: String) async throws -> Bool {
+        let answer: LikedResponse = try await client.request(liked ? .post(path) : .delete(path))
+        return answer.liked
+    }
 }

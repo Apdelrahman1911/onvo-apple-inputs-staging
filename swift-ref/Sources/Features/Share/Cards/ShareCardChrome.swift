@@ -1,275 +1,248 @@
 import SwiftUI
 import UIKit
 
-/// Per-template colour scheme. Templates set these so shared atoms draw correctly
-/// on any background (light surface, dark, glass, editorial, etc.).
-struct CardPalette {
-    var primaryText: Color
-    var secondaryText: Color
-    var chipBackground: Color
-    var accent: Color = OnvoColor.brand
-    var avatarRing: Color = .white
-    var ctaText: Color = .white
-    var connector: Color = Color.gray.opacity(0.4)
-
-    static let lightSurface = CardPalette(
-        primaryText: .black, secondaryText: Color(white: 0.45),
-        chipBackground: Color(white: 0.94), connector: Color(white: 0.78))
-    static let minimal = CardPalette(
-        primaryText: Color(white: 0.08), secondaryText: Color(white: 0.5),
-        chipBackground: Color(white: 0.91), connector: Color(white: 0.75))
-    static let noir = CardPalette(
-        primaryText: .white, secondaryText: .white.opacity(0.6),
-        chipBackground: .white.opacity(0.08), accent: OnvoColor.brand,
-        avatarRing: .white.opacity(0.2), connector: .white.opacity(0.25))
-    static let glass = CardPalette(
-        primaryText: .white, secondaryText: .white.opacity(0.78),
-        chipBackground: .white.opacity(0.16), accent: .white,
-        avatarRing: .white.opacity(0.55), ctaText: OnvoColor.brand, connector: .white.opacity(0.4))
-
-    /// Pure monochrome (Mono) — no brand colour anywhere, ink on paper.
-    static let mono = CardPalette(
-        primaryText: .black, secondaryText: Color(white: 0.5),
-        chipBackground: Color(white: 0.93), accent: .black,
-        avatarRing: .black, ctaText: .white, connector: Color(white: 0.8))
-
-    /// White content laid directly on a dark/vivid gradient (no card) — used by the
-    /// borderless "scenery" templates so text stays legible on colour.
-    static let onDark = CardPalette(
-        primaryText: .white, secondaryText: .white.opacity(0.72),
-        chipBackground: .white.opacity(0.16), accent: .white,
-        avatarRing: .white.opacity(0.55), ctaText: .black, connector: .white.opacity(0.45))
-
-    /// White-on-gradient, like `onDark`, but with a per-template accent tint (the
-    /// seal, CTA fill and profile-ring colour). Lets each scenery card carry its
-    /// own colour signature while sharing one clean, legible base.
-    static func onColor(accent: Color, ctaText: Color = .black) -> CardPalette {
-        CardPalette(primaryText: .white, secondaryText: .white.opacity(0.72),
-                    chipBackground: .white.opacity(0.16), accent: accent,
-                    avatarRing: .white.opacity(0.6), ctaText: ctaText, connector: .white.opacity(0.4))
+extension OnvoColor {
+    /// Fixed tones of the pictures: they look the same whatever theme the phone of their author uses.
+    enum CardTone {
+        static let night = Color(hex: 0x0F0F0F)
+        static let raised = Color(hex: 0x1C1C1C)
+        static let paper = Color(hex: 0xF5F6F2)
+        static let lemonShade = Color(hex: 0xB3EE47)
     }
 }
 
-/// A large, feathered radial glow — a soft light source. Built on `RadialGradient`
-/// (which renders reliably in `ImageRenderer`, unlike heavy `.blur`) so exports
-/// stay crisp. Stack a few in different hues/positions over a dark base for a
-/// premium mesh-gradient backdrop — the finish shared by the scenery templates.
-struct SoftGlow: View {
-    var color: Color
-    var center: UnitPoint = .center
-    var radius: CGFloat = 300
+/// The colors of the words on a picture.
+struct CardInk {
+    let text: Color
+    let quiet: Color
+    /// Fills the button and the seals, with `onAccent` on top.
+    let accent: Color
+    let onAccent: Color
+    /// Behind a question and other small parts.
+    let fill: Color
+
+    static let onDark = CardInk(text: .white, quiet: .white.opacity(0.74), accent: OnvoColor.lemon, onAccent: OnvoColor.onAction, fill: .white.opacity(0.14))
+    static let onLight = CardInk(text: OnvoColor.onAction, quiet: Color(hex: 0x5C6356), accent: OnvoColor.onAction, onAccent: OnvoColor.lemon,
+                                 fill: Color(hex: 0x2A3415, alpha: 0.07))
+    static let onLemon = CardInk(text: OnvoColor.onAction, quiet: OnvoColor.onAction.opacity(0.7), accent: OnvoColor.onAction,
+                                 onAccent: OnvoColor.lemon, fill: OnvoColor.onAction.opacity(0.1))
+}
+
+extension Text {
+    /// Pictures do not follow the text size of the phone.
+    func cardFont(_ weight: OnvoFont.Weight, _ size: CGFloat) -> Text { font(OnvoFont.font(weight, size: size)) }
+}
+
+/// Words as large as their length allows.
+struct CardWords: View {
+    let text: String
+    let color: Color
+    /// For a few words, and for a long text.
+    var sizes: (few: CGFloat, many: CGFloat) = (40, 20)
+    var weight = OnvoFont.Weight.semibold
+    var lines = 9
+    var alignment = TextAlignment.leading
+
     var body: some View {
-        RadialGradient(colors: [color, color.opacity(0)],
-                       center: center, startRadius: 0, endRadius: radius)
+        let size = Self.size(of: text, sizes)
+        Text(verbatim: text).cardFont(weight, size)
+            .tracking(TextDirection.isRTL(text) ? 0 : -size * 0.02)
+            .lineSpacing(size * 0.08)
+            .foregroundStyle(color)
+            .multilineTextAlignment(alignment)
+            .lineLimit(lines)
+            .minimumScaleFactor(0.7)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    static func size(of text: String, _ sizes: (few: CGFloat, many: CGFloat)) -> CGFloat {
+        let share = min(max(Double(text.count - 14) / 220, 0), 1)
+        return (sizes.few - (sizes.few - sizes.many) * pow(share, 0.5)).rounded()
     }
 }
 
-enum CardChrome {
-    /// The onvo wordmark logo (tintable template asset), tinted per template.
-    static func logo(_ tint: Color, height: CGFloat = 21) -> some View {
+/// A picture that fills whatever space it is given.
+struct CardFill: View {
+    let picture: UIImage
+
+    var body: some View {
+        Color.clear.overlay { Image(uiImage: picture).resizable().interpolation(.high).scaledToFill() }.clipped()
+    }
+}
+
+/// The art of a card with round corners. Its shape follows the picture as far as the room allows.
+struct CardArt: View {
+    let picture: UIImage
+    var ratio: CGFloat?
+    var radius: CGFloat = 20
+
+    private var own: CGFloat { min(max(picture.size.width / max(picture.size.height, 1), 0.9), 16 / 9) }
+
+    var body: some View {
+        CardFill(picture: picture)
+            .aspectRatio(ratio ?? own, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.7) }
+    }
+}
+
+struct CardLogo: View {
+    let color: Color
+    var height: CGFloat = 26
+
+    var body: some View {
         Image("OnvoWordmark").renderingMode(.template).resizable().scaledToFit()
-            .frame(height: height).foregroundStyle(tint)
-    }
-    static func footer(_ data: ShareCardData, _ tint: Color) -> some View {
-        Text(data.footer)
-            .font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(tint)
+            .frame(height: height)
+            .foregroundStyle(color)
     }
 }
 
-/// The author's avatar (photo, or a brand-gradient initials fallback).
+/// Where the piece is from: the name of ONVO and the address that people can type.
+struct CardSign: View {
+    let data: ShareCardData
+    let ink: CardInk
+
+    var body: some View {
+        HStack(spacing: 10) {
+            CardLogo(color: ink.text)
+            Text(verbatim: data.address).cardFont(.medium, 14).foregroundStyle(ink.quiet).lineLimit(1)
+        }
+    }
+}
+
+/// The photo of the author, or the first letter on the accent color.
 struct CardAvatar: View {
     let data: ShareCardData
-    var size: CGFloat = 96
+    let ink: CardInk
+    let size: CGFloat
+    var ring: CGFloat = 0
+
     var body: some View {
         Group {
-            if let img = data.avatar {
-                Image(uiImage: img).resizable().scaledToFill()
+            if let picture = data.avatar {
+                CardFill(picture: picture)
             } else {
-                ZStack {
-                    LinearGradient(colors: [OnvoColor.brandGradientStart, OnvoColor.brandGradientEnd],
-                                   startPoint: .top, endPoint: .bottom)
-                    Text(data.initial).font(.system(size: size * 0.42, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-                }
+                Text(verbatim: data.initial).cardFont(.semibold, size * 0.42)
+                    .foregroundStyle(ink.onAccent)
+                    .frame(width: size, height: size)
+                    .background(ink.accent)
             }
         }
-        .frame(width: size, height: size).clipShape(Circle())
+        .frame(width: size, height: size)
+        .clipShape(AvatarShape(isSquare: data.isBusiness))
+        .overlay { if ring > 0 { AvatarShape(isSquare: data.isBusiness).strokeBorder(.white, lineWidth: ring) } }
     }
 }
 
-/// The real ONVO Guest avatar that asked the question (the same image used in the
-/// post), or a neutral guest glyph when none is available.
 struct CardGuestAvatar: View {
     let data: ShareCardData
-    var size: CGFloat = 32
+    var size: CGFloat = 30
+
     var body: some View {
         Group {
-            if let img = data.guestAvatar {
-                Image(uiImage: img).resizable().scaledToFill()
+            if let picture = data.guestAvatar {
+                CardFill(picture: picture)
             } else {
-                ZStack {
-                    Color(white: 0.85)
-                    Image(systemName: "theatermasks.fill")
-                        .font(.system(size: size * 0.42)).foregroundStyle(Color(white: 0.5))
-                }
+                // Only until the picture of the server is there.
+                Image(onvo: .person, filled: true).resizable().scaledToFit()
+                    .foregroundStyle(Color(hex: 0x5C6356))
+                    .frame(width: size * 0.58, height: size * 0.58)
+                    .frame(width: size, height: size)
+                    .background(Color(hex: 0xE3E7DC))
             }
         }
-        .frame(width: size, height: size).clipShape(Circle())
+        .frame(width: size, height: size)
+        .clipShape(Circle())
     }
 }
 
-/// Name + verified seal in a given colour/size.
+/// The name with its seals.
 struct CardName: View {
     let data: ShareCardData
-    var size: CGFloat = 20
-    var color: Color = .black
-    var sealColor: Color = OnvoColor.brand
+    let ink: CardInk
+    let size: CGFloat
+
     var body: some View {
-        HStack(spacing: 5) {
-            Text(data.displayName)
-                .font(.system(size: size, weight: .bold, design: .rounded)).foregroundStyle(color).lineLimit(1)
-            if data.verified {
-                Image(systemName: "checkmark.seal.fill").font(.system(size: size * 0.72)).foregroundStyle(sealColor)
+        HStack(spacing: size * 0.24) {
+            Text(verbatim: data.name).cardFont(.semibold, size).foregroundStyle(ink.text).lineLimit(1).minimumScaleFactor(0.6)
+            HStack(spacing: 2) {
+                ForEach(data.marks, id: \.self) { seal($0) }
             }
+            .fixedSize()
         }
     }
-}
 
-/// The "Ask me anything" pill (profile cards).
-struct CardCTA: View {
-    let palette: CardPalette
-    var body: some View {
-        Text(tr("share.cardCta"))
-            .font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(palette.ctaText)
-            .padding(.horizontal, 22).padding(.vertical, 11)
-            .background(palette.accent, in: Capsule())
-    }
-}
-
-/// Q&A with a real guest avatar → answer-author avatar connector rail (the post's
-/// two participants, linked image-to-image). Used by the card-surface templates.
-struct QAConnectorBlock: View {
-    let data: ShareCardData
-    let palette: CardPalette
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if data.hasQuestion {
-                HStack(alignment: .top, spacing: 10) {
-                    CardGuestAvatar(data: data, size: 32)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(OnvoConfig.Brand.guestName)
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.secondaryText)
-                        Text(data.question ?? "")
-                            .font(.system(size: 15, weight: .medium)).foregroundStyle(palette.primaryText).lineLimit(4)
-                    }
-                    Spacer(minLength: 0)
-                }
-                // A SHORT connector stub between the two avatars (not a full-height rail).
-                Rectangle().fill(palette.connector).frame(width: 2, height: 14)
-                    .padding(.leading, 15).padding(.vertical, 4)
-            }
-            HStack(alignment: .top, spacing: 10) {
-                CardAvatar(data: data, size: 32)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        CardName(data: data, size: 15, color: palette.primaryText, sealColor: palette.accent)
-                        Text(data.handle).font(.system(size: 13)).foregroundStyle(palette.secondaryText).lineLimit(1)
-                    }
-                    if let h = data.headline, !h.isEmpty {
-                        Text(h).font(.system(size: 16, weight: .medium)).foregroundStyle(palette.primaryText)
-                            .lineLimit(8).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
+    private func seal(_ mark: BadgeMark) -> some View {
+        ZStack {
+            ForEach(Array(BadgeShape.layers(of: mark.artwork).enumerated()), id: \.offset) { index, shape in
+                shape.fill(index == 1 ? ink.onAccent : ink.accent, style: FillStyle(eoFill: true))
             }
         }
+        .frame(width: size * 0.86, height: size * 0.86)
     }
 }
 
-/// Centered profile identity block (avatar, name, handle, bio, CTA).
-struct ProfileIdentityBlock: View {
+/// Face, name and handle in one line. A question belongs to somebody without a name, not to the person who got it.
+struct CardByline: View {
     let data: ShareCardData
-    let palette: CardPalette
-    var avatarSize: CGFloat = 104
-    var body: some View {
-        VStack(spacing: 14) {
-            CardAvatar(data: data, size: avatarSize)
-                .overlay(Circle().strokeBorder(palette.avatarRing, lineWidth: 4))
-            VStack(spacing: 4) {
-                CardName(data: data, size: 22, color: palette.primaryText, sealColor: palette.accent)
-                Text(data.handle).font(.system(size: 15, weight: .medium)).foregroundStyle(palette.secondaryText)
-            }
-            if let h = data.headline, !h.isEmpty {
-                Text(h).font(.system(size: 15)).foregroundStyle(palette.primaryText.opacity(0.85))
-                    .multilineTextAlignment(.center).lineLimit(4)
-            }
-            CardCTA(palette: palette).padding(.top, 2)
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
+    let ink: CardInk
+    var size: CGFloat = 42
 
-/// The shared borderless editorial layout (logo top-left, Q&A/identity block
-/// centred, footer bottom) for the gradient "scenery" templates — Aurora, Ocean,
-/// Midnight. Each card supplies only its backdrop; this keeps their content
-/// pixel-identical so the family reads as one designed system.
-struct CardEditorial: View {
-    let data: ShareCardData
-    let palette: CardPalette
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            CardChrome.logo(.white)
-            Spacer(minLength: 0)
-            if data.kind == .post {
-                QAConnectorBlock(data: data, palette: palette)
+        HStack(spacing: size * 0.26) {
+            if data.kind == .question {
+                CardGuestAvatar(data: data, size: size)
+                Text(tr("guest.name")).cardFont(.semibold, size * 0.4).foregroundStyle(ink.text).lineLimit(1)
             } else {
-                ProfileIdentityBlock(data: data, palette: palette)
-            }
-            Spacer(minLength: 0)
-            CardChrome.footer(data, .white.opacity(0.8))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 46).padding(.horizontal, 32)
-    }
-}
-
-/// Centred "stage" layout for the portrait templates (Sunset, Spotlight): avatar
-/// → name/handle → question + answer (posts) or bio + CTA (profiles). All white,
-/// centred, on colour — the card behind it provides the light.
-struct CardPortrait: View {
-    let data: ShareCardData
-    let palette: CardPalette
-    var avatarRing: Color = .white.opacity(0.85)
-    var body: some View {
-        VStack(spacing: 14) {
-            CardAvatar(data: data, size: data.kind == .profile ? 108 : 84)
-                .overlay(Circle().strokeBorder(avatarRing, lineWidth: 3))
-                .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-            VStack(spacing: 4) {
-                CardName(data: data, size: data.kind == .profile ? 23 : 18,
-                         color: palette.primaryText, sealColor: palette.accent)
-                Text(data.handle).font(.system(size: 14, weight: .medium)).foregroundStyle(palette.secondaryText)
-            }
-            if data.kind == .post {
-                VStack(spacing: 10) {
-                    if data.hasQuestion {
-                        Text(data.question ?? "")
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.secondaryText).lineLimit(2)
+                CardAvatar(data: data, ink: ink, size: size)
+                VStack(alignment: .leading, spacing: 1) {
+                    CardName(data: data, ink: ink, size: size * 0.4)
+                    if let handle = data.handle {
+                        Text(verbatim: handle).cardFont(.regular, size * 0.33).foregroundStyle(ink.quiet).lineLimit(1)
                     }
-                    Text(data.headline ?? "")
-                        .font(.system(size: 22, weight: .bold, design: .rounded)).foregroundStyle(palette.primaryText)
-                        .lineLimit(6).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, 2)
-            } else {
-                if let h = data.headline, !h.isEmpty {
-                    Text(h).font(.system(size: 15)).foregroundStyle(palette.primaryText.opacity(0.9))
-                        .lineLimit(3).padding(.top, 2)
-                }
-                CardCTA(palette: palette).padding(.top, 2)
             }
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
     }
 }
 
+/// The question above its answer. Whoever sent it is never named.
+struct CardQuestion: View {
+    let data: ShareCardData
+    let text: String
+    let ink: CardInk
+    var lines = 4
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            CardGuestAvatar(data: data, size: 28)
+            Text(verbatim: text).cardFont(.medium, 16)
+                .lineSpacing(2)
+                .foregroundStyle(ink.text)
+                .lineLimit(lines)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 28)
+        }
+        .padding(.vertical, 11)
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
+        .background(ink.fill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+/// "Come play with me", as a button of the app.
+struct CardCall: View {
+    let text: String
+    let ink: CardInk
+    var size: CGFloat = 16
+
+    var body: some View {
+        Text(verbatim: text).cardFont(.semibold, size)
+            .foregroundStyle(ink.onAccent)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, size * 1.3)
+            .frame(height: size * 2.7)
+            .background(ink.accent, in: Capsule())
+    }
+}

@@ -8,19 +8,18 @@ enum OnvoConfig {
     /// prefix) — the whole `APIClient` resolves through this. Change it here, or
     /// override per-build with the `ONVO_API_BASE_URL` Info.plist key (build
     /// setting), and every request follows.
-    static let apiBaseURL: URL = {
-        if let raw = (Bundle.main.object(forInfoDictionaryKey: "ONVO_API_BASE_URL") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty,
-           raw.hasPrefix("http"),                 // ignore an unexpanded "$(…)" placeholder
-           let url = URL(string: raw) {
-            return url
-        }
-        return URL(string: "https://api.onvo.me/v3")!
-    }()
+    static let apiBaseURL = address("ONVO_API_BASE_URL") ?? URL(string: "https://api.onvo.me/v3")!
 
-    /// Public web origin (for share links, deep-link parity, OAuth callbacks).
-    static let webBaseURL = URL(string: "https://onvo.me")!
+    /// Public web origin (for share links, deep-link parity, OAuth callbacks, published games).
+    /// `ONVO_WEB_BASE_URL` replaces it, so that a test build never reaches the live site.
+    static let webBaseURL = address("ONVO_WEB_BASE_URL") ?? URL(string: "https://onvo.me")!
+
+    private static func address(_ key: String) -> URL? {
+        guard let raw = (Bundle.main.object(forInfoDictionaryKey: key) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("http") else { return nil }   // ignore an unexpanded "$(…)" placeholder
+        return URL(string: raw)
+    }
 
     /// Facebook App ID used as Instagram Stories' `source_application` (attribution
     /// + reliable acceptance). Set via the `ONVO_FB_APP_ID` build setting → Info.plist.
@@ -31,6 +30,9 @@ enum OnvoConfig {
               !raw.isEmpty, !raw.hasPrefix("$(") else { return nil }   // ignore unexpanded placeholder
         return raw
     }()
+
+    /// What Instagram is told about where a story comes from. Without an ID of Facebook it is the name of the app.
+    static let instagramSource = facebookAppID ?? Bundle.main.bundleIdentifier ?? "me.onvo.ONVO"
 
     /// Snap Kit client id for Snapchat Creative Kit ("Share to Snapchat"). Set via
     /// the `SCSDKClientId` Info.plist key. Reuse the RN Snap app's client id.
@@ -43,8 +45,7 @@ enum OnvoConfig {
 
     /// Brand identity.
     enum Brand {
-        static let appName = "onvo"
-        static let plusName = "onvo Plus"
+        static let appName = "ONVO"
         static let guestName = "ONVO Guest"
     }
 }

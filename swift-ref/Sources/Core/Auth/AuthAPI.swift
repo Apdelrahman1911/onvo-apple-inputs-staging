@@ -1,9 +1,6 @@
 import Foundation
 
-/// The `/auth/*` endpoints. Login/register/refresh/token are public (auth:
-/// `.none`); status/logout/password require the user token. Mirrors the web
-/// auth surface but, unlike web, refresh runs directly against the API (there
-/// is no same-origin BFF route on device).
+/// Signing in and up, the session, and approving other apps.
 struct AuthAPI: Sendable {
     let client: APIClient
 
@@ -12,14 +9,6 @@ struct AuthAPI: Sendable {
     func login(identifier: String, password: String) async throws -> TokenPair {
         try await client.request(.post("auth/login",
             body: LoginBody(identifier: identifier, password: password), auth: .none))
-    }
-
-    /// Immediate registration (the native path): creates the account now and
-    /// returns tokens; email verification is sent async.
-    func register(username: String, email: String, password: String, displayName: String?) async throws -> TokenPair {
-        try await client.request(.post("auth/register",
-            body: RegisterBody(username: username, email: email, password: password, display_name: displayName),
-            auth: .none))
     }
 
     func exists(identifier: String) async throws -> Bool {
@@ -36,18 +25,10 @@ struct AuthAPI: Sendable {
             auth: .none))
     }
 
-    /// One-time provider authorize URL for the native ASWebAuthenticationSession
-    /// flow. `provider` is "google" or "twitter". `returnUrl` is the `onvo://`
-    /// deep link the API will 302 us to once the OAuth round-trip completes
-    /// (with `?ott=<token>` appended). Must match the API's
-    /// OAUTH_RETURN_URL_ALLOWLIST or the call 400s.
+    /// The page to sign in with Google or X. `returnUrl` is the `onvo://` address that brings
+    /// the person back with `?ott=`. The server knows the allowed ones.
     func oauthURL(_ provider: String, returnUrl: String) async throws -> URL {
         struct R: Decodable { let url: String }
-        // `return_url` MUST go through the endpoint's `query` (→ URLComponents
-        // queryItems), NOT be glued into the path. APIClient builds the URL with
-        // `baseURL.appendingPathComponent(path)`, which escapes a literal "?" into
-        // the path — so "auth/google/url?return_url=onvo://…" became the path
-        // "auth/google/url%3Freturn_url=…" with no query, and the API 404'd.
         let r: R = try await client.request(
             .get("auth/\(provider)/url", query: ["return_url": returnUrl], auth: .anonOrUser))
         guard let u = URL(string: r.url) else {
@@ -56,10 +37,7 @@ struct AuthAPI: Sendable {
         return u
     }
 
-    /// Trade the one-time token (extracted from the onvo:// callback URL after
-    /// the API's 302) for an onvo access/refresh pair. Single-use; expires in
-    /// 60 seconds. Used by both Google and Twitter — the API doesn't care
-    /// which provider issued the OTT.
+    /// Trades that one-time token for a session. It works once and for a minute.
     func exchangeOtt(_ ott: String) async throws -> TokenPair {
         try await client.request(.post("auth/ott/exchange", body: OttBody(ott: ott), auth: .none))
     }
@@ -68,7 +46,7 @@ struct AuthAPI: Sendable {
 
     /// Anonymous "ONVO Guest" session (no refresh token). Re-mint on expiry.
     func anonToken() async throws -> AnonToken {
-        try await client.request(.post("auth/token", auth: .none))
+        try await client.requestAsGuest(.post("auth/token", auth: .none))
     }
 
     func refresh(refreshToken: String) async throws -> TokenPair {
@@ -76,20 +54,36 @@ struct AuthAPI: Sendable {
             body: RefreshBody(refresh_token: refreshToken), auth: .none))
     }
 
-    func status() async throws -> Status {
-        try await client.request(.get("auth/status", cache: true))
+    private static let statusRequest = Endpoint.get("auth/status", cache: true)
+
+    func status() async throws -> Status { try await client.request(Self.statusRequest) }
+
+    /// Only what the server says now. The saved answer would bring back old numbers.
+    func freshStatus() async throws -> Status { try await client.fresh(Self.statusRequest) }
+
+    /// The saved answer, so that the app can open at once. Its announcements were shown already.
+    func lastStatus() async -> Status? {
+        var status = await client.cached(Self.statusRequest, as: Status.self)
+        status?.webModal = nil
+        status?.dialog = nil
+        return status
     }
 
-    /// Report that the server-driven webview modal with this id was shown. The
-    /// server counts the impression and stops serving it once its cap is reached.
+    struct GuestPage: Decodable, Sendable { let webModal: Status.WebModal? }
+
+    /// The page for somebody without an account. Members get theirs with `status()`.
+    /// - Parameter done: what this device has shown often enough.
+    func guestPage(done: [String]) async throws -> GuestPage {
+        try await client.request(.get("webviews/next", query: done.isEmpty ? [:] : ["done": done.joined(separator: ",")], auth: .none))
+    }
+
+    /// Tells the server that its web page or dialog was shown, so it stops sending it.
     func markWebviewSeen(_ id: String) async throws {
-        _ = try await client.send(.post("webviews/\(id)/seen"))
+        try await client.send(.post("webviews/\(id)/seen"))
     }
 
-    /// Report that the server-driven native dialog with this id was shown. Same
-    /// cap mechanism as `markWebviewSeen`.
     func markDialogSeen(_ id: String) async throws {
-        _ = try await client.send(.post("dialogs/\(id)/seen"))
+        try await client.send(.post("dialogs/\(id)/seen"))
     }
 
     @discardableResult
@@ -100,24 +94,29 @@ struct AuthAPI: Sendable {
     // MARK: Password / email / reset
 
     func changePassword(current: String, new: String) async throws {
-        _ = try await client.send(.post("auth/password/change",
+        try await client.send(.post("auth/password/change",
             body: ChangePasswordBody(current_password: current, new_password: new)))
     }
 
+    /// Sends a code and a link. The answer is the same for accounts that do not exist.
     func requestReset(identifier: String) async throws {
-        _ = try await client.send(.post("auth/reset/request", body: IdentifierBody(identifier: identifier), auth: .none))
+        try await client.send(.post("auth/reset/request", body: IdentifierBody(identifier: identifier), auth: .none))
     }
 
-    func submitReset(identifier: String, code: String, newPassword: String) async throws {
-        _ = try await client.send(.post("auth/reset/submit",
-            body: ResetSubmitBody(identifier: identifier, code: code, new_password: newPassword), auth: .none))
+    func submitReset(_ proof: ResetProof, newPassword: String) async throws {
+        try await client.send(.post("auth/reset/submit", body: ResetBody(proof, newPassword: newPassword), auth: .none))
+    }
+
+    /// Confirms the mail address with the token of the link.
+    func verifyEmail(token: String) async throws {
+        try await client.send(.post("auth/verify/submit", body: ["token": token], auth: .none))
     }
 
     func resendVerificationEmail() async throws {
-        _ = try await client.send(.post("auth/verify/request"))
+        try await client.send(.post("auth/verify/request"))
     }
 
-    // MARK: Deferred registration (code path)
+    // MARK: Signing up with a code. The account starts to exist with the right code.
 
     func registerStart(username: String, email: String, password: String, displayName: String?) async throws -> RegistrationStart {
         try await client.request(.post("auth/register/start",
@@ -131,10 +130,21 @@ struct AuthAPI: Sendable {
     }
 
     func registerResend(regToken: String) async throws {
-        _ = try await client.send(.post("auth/register/resend", body: RegTokenBody(reg_token: regToken), auth: .none))
+        try await client.send(.post("auth/register/resend", body: RegTokenBody(reg_token: regToken), auth: .none))
     }
 
-    // MARK: Request bodies (wire-exact field names; encoded verbatim)
+    // MARK: Approving another app of ONVO
+
+    /// Lets a desktop or TV app sign in as this account. The code works once, for two minutes.
+    /// The server refuses addresses that do not belong to the app.
+    func authorizeApp(clientID: String, redirectURI: String) async throws -> String {
+        struct Answer: Decodable { let code: String }
+        return try await client.request(.post("auth/authorize", body: [
+            "client_id": clientID, "redirect_uri": redirectURI,
+        ]), as: Answer.self).code
+    }
+
+    // MARK: Request bodies
 
     private struct LoginBody: Encodable { let identifier: String; let password: String }
     private struct RegisterBody: Encodable { let username: String; let email: String; let password: String; let display_name: String? }
@@ -143,7 +153,20 @@ struct AuthAPI: Sendable {
     private struct RefreshBody: Encodable { let refresh_token: String }
     private struct LogoutBody: Encodable { let all_devices: Bool }
     private struct ChangePasswordBody: Encodable { let current_password: String; let new_password: String }
-    private struct ResetSubmitBody: Encodable { let identifier: String; let code: String; let new_password: String }
+    private struct ResetBody: Encodable {
+        var token: String?
+        var identifier: String?
+        var code: String?
+        let new_password: String
+
+        init(_ proof: ResetProof, newPassword: String) {
+            new_password = newPassword
+            switch proof {
+            case .token(let token): self.token = token
+            case .code(let code, let identifier): (self.code, self.identifier) = (code, identifier)
+            }
+        }
+    }
     private struct RegisterVerifyBody: Encodable { let reg_token: String; let code: String }
     private struct RegTokenBody: Encodable { let reg_token: String }
     /// Apple keeps the name object camelCase (`firstName`/`lastName`) — sent verbatim.

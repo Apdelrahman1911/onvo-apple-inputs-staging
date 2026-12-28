@@ -1,7 +1,6 @@
 import Foundation
 
-/// Industry taxonomy (onvo has NO hashtags — discovery is category-based).
-/// The full list is the internal classification taxonomy; the UI surfaces only
+/// What a post is about. The server knows all of these and `general`; the app offers only
 /// `featured`.
 enum Category: String, Codable, Sendable, CaseIterable, Identifiable {
     case technology
@@ -19,7 +18,7 @@ enum Category: String, Codable, Sendable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// English label (Arabic comes from the localized `discover.*` keys).
+    /// Old English name. Screens use the localized `topic.*` texts.
     var label: String {
         switch self {
         case .technology: return "Technology"
@@ -37,7 +36,7 @@ enum Category: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
-    /// SF Symbol used on Discover chips.
+    /// Old SF Symbol of the discover chips.
     var symbol: String {
         switch self {
         case .technology: return "cpu"
@@ -55,8 +54,7 @@ enum Category: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
-    /// Curated, user-facing subset (Discover, interests). Keep small.
     static let featured: [Category] = [
-        .technology, .businessFinance, .health, .entertainment, .sports, .food,
+        .gaming, .technology, .businessFinance, .health, .entertainment, .sports, .food,
     ]
 }

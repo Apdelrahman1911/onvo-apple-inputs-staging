@@ -30,17 +30,23 @@ struct Thread: Identifiable, Sendable, Equatable {
 }
 
 extension Thread {
-    /// Keep a reply that finished sending while the full thread was loading.
-    /// The API counts direct children on each parent separately.
-    mutating func insertReply(_ message: Message) {
-        guard message.postId == postId, message.id != answer.id, message.id != question?.id,
-              !replies.contains(where: { $0.id == message.id }) else { return }
-        if message.parentMessageId == answer.id {
-            answer.counts.replies += 1
-        } else if let i = replies.firstIndex(where: { $0.id == message.parentMessageId }) {
-            replies[i].counts.replies += 1
+    /// A deep link and a later chronological page can overlap. Already
+    /// loaded replies may include local edits or an acknowledged send.
+    /// Server counts already cover every stored child, including unseen pages.
+    mutating func mergeReplyPage(_ page: [Message]) {
+        var ids = Set(replies.map(\.id))
+        ids.insert(answer.id)
+        if let question { ids.insert(question.id) }
+        let additions = page.filter {
+            $0.postId == postId && $0.isRoot != true && ids.insert($0.id).inserted
         }
-        replies.append(message)
+        guard !additions.isEmpty else { return }
+        replies.append(contentsOf: additions)
+        // The API orders pages by message ID. A previously focused branch
+        // or a new send can lie beyond the interval just loaded.
+        if replies.count > additions.count {
+            replies.sort { (Int64($0.id) ?? .max) < (Int64($1.id) ?? .max) }
+        }
     }
 
     /// Traverse iteratively so a deep conversation cannot exhaust the stack.
@@ -87,16 +93,6 @@ enum ThreadAdapter {
         )
     }
 
-    /// One stable SwiftUI identity per post, including within a single page.
-    static func cards(from messages: [Message]) -> [Thread] {
-        var seen = Set<String>()
-        return messages.compactMap { row in
-            guard row.isRoot != false, let postId = row.postId, !postId.isEmpty,
-                  seen.insert(postId).inserted else { return nil }
-            return thread(from: row)
-        }
-    }
-
     /// The API marks one published message. Both inbox questions and ordinary
     /// comments may also carry isReply, so that flag cannot identify the post.
     static func thread(from messages: [Message], knownAnswerId: String? = nil) -> Thread? {
@@ -138,7 +134,7 @@ enum ThreadAdapter {
             body: q.body,
             mediaType: q.mediaType,
             mediaUrl: q.mediaUrl,
-            media: q.media,
+            attachment: q.attachment,
             isAnonymous: q.isAnonymous,
             isSeen: true,
             senderVuse: q.senderVuse ?? "anon",

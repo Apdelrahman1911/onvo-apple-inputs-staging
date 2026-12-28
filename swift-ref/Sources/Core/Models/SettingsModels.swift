@@ -1,190 +1,206 @@
 import Foundation
 
-/// `GET settings` — the raw account + preferences payload (`types.ts`).
-/// The untyped sections decode as `AnyCodable`; `Preferences` is extracted on
-/// demand by the Settings layer.
+/// `GET settings`.
 struct SettingsInfo: Decodable, Sendable {
-    struct User: Decodable, Sendable {
-        let id: String
-        let username: String?
-        let email: String?
-        let phone: String?
-        let displayName: String?
-        let givenName: String?
-        let gender: String?
-        let avatarUrl: String?
-        let bio: String?
-        let country: String?
-        let preferredCategories: [String]?
-        let isVerified: Bool
-        let createdAt: String?
-        enum CodingKeys: String, CodingKey {
-            case id, username, email, phone, displayName, givenName, gender, avatarUrl
-            case bio, country, preferredCategories, isVerified, createdAt
-        }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decodeFlexibleID(forKey: .id)
-            username = try c.decodeIfPresent(String.self, forKey: .username)
-            email = try c.decodeIfPresent(String.self, forKey: .email)
-            phone = try c.decodeIfPresent(String.self, forKey: .phone)
-            displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
-            givenName = try c.decodeIfPresent(String.self, forKey: .givenName)
-            gender = try c.decodeIfPresent(String.self, forKey: .gender)
-            avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
-            bio = try c.decodeIfPresent(String.self, forKey: .bio)
-            country = try c.decodeIfPresent(String.self, forKey: .country)
-            preferredCategories = try c.decodeIfPresent([String].self, forKey: .preferredCategories)
-            isVerified = try c.decodeIfPresent(Bool.self, forKey: .isVerified) ?? false
-            createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
-        }
+    var user: User
+    let plusActive: Bool?
+    /// Nil until the account saves its first preference.
+    var preferences: RawPreferences?
+    let links: [Link]
+    /// Every look the public page can have. The server draws them.
+    let looks: [ProfileLook]
+
+    /// The ways to sign in besides the password.
+    struct Providers: Sendable, Equatable {
+        let google: Bool
+        let apple: Bool
+        let twitter: Bool
     }
-    struct RawPreferences: Decodable, Sendable {
+
+    struct User: Sendable, Equatable {
+        let id: String
+        var username: String?
+        var email: String?
+        var emailVerified: Bool
+        let oauth: Providers?
+        var phone: String?
+        var displayName: String?
+        var givenName: String?
+        /// "male", "female" or "other". Nil when it was never set.
+        var gender: String?
+        var birthDate: String?
+        var showGender: Bool
+        var profileSetupRequired: Bool
+        /// Nil when the account has no photo of its own.
+        var avatarUrl: String?
+        var bio: String?
+        var country: String?
+        var preferredCategories: [String]?
+        let isVerified: Bool
+        var skin: ProfileSkin
+        var header: ProfileHeader
+        var headerUrl: String?
+        var smallAvatar: Bool
+        var showCountry: Bool
+        /// Shows the public room this person is in on their profile.
+        var showRoom: Bool
+        let createdAt: String?
+    }
+
+    /// The sections as the server has them. `AccountPreferences` reads them.
+    struct RawPreferences: Sendable {
         let language: String?
         let theme: AnyCodable?
         let safety: AnyCodable?
         let inbox: AnyCodable?
         let notifications: AnyCodable?
         let privacyStatus: String?
+        let creatorBadge: String?
         let og: OgPrefs?
     }
-    struct Link: Decodable, Sendable {
+
+    struct Link: Sendable, Equatable {
         let id: String
         let type: String
         let url: String
         let title: String?
         let position: Int
-        enum CodingKeys: String, CodingKey { case id, type, url, title, position }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decodeFlexibleID(forKey: .id)
-            type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
-            url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-            title = try c.decodeIfPresent(String.self, forKey: .title)
-            position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
-        }
     }
-    let user: User
-    let plusActive: Bool?
-    let preferences: RawPreferences?
-    let links: [Link]
 }
 
-/// onvo Plus custom link-card (OG) preferences.
+/// How the link card of the account looks elsewhere, with ONVO Plus.
 struct OgPrefs: Codable, Sendable, Equatable {
+    /// "#rrggbb".
     let accent: String?
     let tagline: String?
 }
 
-/// `GET messages/:id/sender-location` (onvo Plus).
-struct SenderLocation: Decodable, Sendable, Equatable {
-    let country: String?
-    let city: String?
-    let lat: Double?
-    let lng: Double?
-    let precise: Bool
-    enum CodingKeys: String, CodingKey { case country, city, lat, lng, precise }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        country = try c.decodeIfPresent(String.self, forKey: .country)
-        city = try c.decodeIfPresent(String.self, forKey: .city)
-        lat = try c.decodeIfPresent(Double.self, forKey: .lat)
-        lng = try c.decodeIfPresent(Double.self, forKey: .lng)
-        precise = try c.decodeIfPresent(Bool.self, forKey: .precise) ?? false
-    }
-}
-
-/// `GET devices` — an active session/device row.
-struct DeviceRow: Decodable, Sendable, Identifiable {
-    let id: String
-    let sessionId: String?
-    let isCurrent: Bool
-    let platform: String?
-    let osVersion: String?
-    let deviceModel: String?
-    let deviceManufacturer: String?
-    let appVersion: String?
-    let ipAddress: String?
-    let lastSeenAt: String?
-    let createdAt: String?
-    enum CodingKeys: String, CodingKey {
-        case id, sessionId, isCurrent, platform, osVersion, deviceModel, deviceManufacturer
-        case appVersion, ipAddress, lastSeenAt, createdAt
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeFlexibleID(forKey: .id)
-        isCurrent = try c.decodeIfPresent(Bool.self, forKey: .isCurrent) ?? false
-        sessionId = try c.decodeFlexibleIDIfPresent(forKey: .sessionId)
-        platform = try c.decodeIfPresent(String.self, forKey: .platform)
-        osVersion = try c.decodeIfPresent(String.self, forKey: .osVersion)
-        deviceModel = try c.decodeIfPresent(String.self, forKey: .deviceModel)
-        deviceManufacturer = try c.decodeIfPresent(String.self, forKey: .deviceManufacturer)
-        appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
-        ipAddress = try c.decodeIfPresent(String.self, forKey: .ipAddress)
-        lastSeenAt = try c.decodeIfPresent(String.self, forKey: .lastSeenAt)
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
-    }
-}
-
-/// `GET settings/blocked` — a mute/block row. The server resolves the display
-/// label + handle (it never sends the raw vuse token), so the client just renders.
-struct BlockedRow: Decodable, Sendable, Identifiable {
+/// A row of `GET settings/blocked`. The server fills the label and never sends the id of an
+/// anonymous sender.
+struct BlockedRow: Sendable, Identifiable, Equatable {
     let id: String
     let targetUserId: String?
-    /// True for an anonymous-sender (vuse) block — drives the guest glyph.
     let isGuest: Bool
-    /// "ONVO Guest", a real display name, or "Deleted account" — never a raw id.
     let targetLabel: String
-    /// `@username` for real users, `#a1b2c3` for guests; nil if unavailable.
+    /// "@username", or "#a1b2c3" for a guest.
     let targetHandle: String?
     let targetAvatarUrl: String?
     let createdAt: String?
-    enum CodingKeys: String, CodingKey {
-        case id, targetUserId, isGuest, targetLabel, targetHandle, targetAvatarUrl, createdAt
+
+    /// Deleting an account renames its handle. The label stays.
+    var isDeleted: Bool {
+        !isGuest && (targetLabel == "Deleted account" || targetHandle?.hasPrefix("@deleted_") == true)
     }
+}
+
+// MARK: - Decoding
+
+extension SettingsInfo {
+    private enum CodingKeys: String, CodingKey { case user, plusActive, preferences, links, profileLooks }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        user = try c.decode(User.self, forKey: .user)
+        plusActive = c.read(.plusActive)
+        // Saving on top of sections that were not read would erase them, so this must not pass.
+        preferences = try c.decodeIfPresent(RawPreferences.self, forKey: .preferences)
+        links = c.readList(.links)
+        looks = c.readList(.profileLooks)
+    }
+}
+
+extension SettingsInfo.User: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, username, email, emailVerified, oauth, phone, displayName, givenName, gender, avatarUrl
+        case bio, country, preferredCategories, isVerified, profileSkin, profileHeader, headerUrl
+        case smallAvatar, showCountry, showRoom, createdAt, birthDate, showGender, profileSetupRequired
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeFlexibleID(forKey: .id)
-        targetUserId = try c.decodeFlexibleIDIfPresent(forKey: .targetUserId)
-        isGuest = try c.decodeIfPresent(Bool.self, forKey: .isGuest) ?? (targetUserId == nil)
-        targetLabel = try c.decodeIfPresent(String.self, forKey: .targetLabel) ?? "ONVO Guest"
-        targetHandle = try c.decodeIfPresent(String.self, forKey: .targetHandle)
-        targetAvatarUrl = try c.decodeIfPresent(String.self, forKey: .targetAvatarUrl)
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        username = c.readText(.username)
+        email = c.readText(.email)
+        emailVerified = c.read(.emailVerified, or: false)
+        oauth = c.read(.oauth)
+        phone = c.readText(.phone)
+        displayName = c.readText(.displayName)
+        givenName = c.readText(.givenName)
+        // What old accounts have instead of nothing.
+        gender = c.readText(.gender).flatMap { ["male", "female"].contains($0) ? $0 : nil }
+        birthDate = c.readText(.birthDate)
+        showGender = c.read(.showGender, or: true)
+        profileSetupRequired = c.read(.profileSetupRequired, or: false)
+        avatarUrl = c.readText(.avatarUrl)
+        bio = c.readText(.bio)
+        country = c.readText(.country)
+        preferredCategories = c.read(.preferredCategories)
+        isVerified = c.read(.isVerified, or: false)
+        skin = c.read(.profileSkin, or: .classic)
+        header = c.read(.profileHeader, or: .game)
+        headerUrl = c.readText(.headerUrl)
+        smallAvatar = c.read(.smallAvatar, or: false)
+        showCountry = c.read(.showCountry, or: true)
+        showRoom = c.read(.showRoom, or: false)
+        createdAt = c.read(.createdAt)
     }
 }
 
-/// `GET subscriptions/me`.
-struct PlusStatus: Decodable, Sendable, Equatable {
-    let plusActive: Bool
-    let appleAvailable: Bool
-    let plan: String?
-    let state: String?
-    /// Which provider owns the active subscription ("apple" / "stripe") — drives
-    /// where "Manage" routes (Apple's sheet vs the Stripe billing portal).
-    let provider: String?
-    let currentPeriodEnd: String?
-    enum CodingKeys: String, CodingKey { case plusActive, appleAvailable, plan, state, provider, currentPeriodEnd }
+extension SettingsInfo.Providers: Decodable {
+    private enum CodingKeys: String, CodingKey { case google, apple, twitter }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        plusActive = try c.decodeIfPresent(Bool.self, forKey: .plusActive) ?? false
-        appleAvailable = try c.decodeIfPresent(Bool.self, forKey: .appleAvailable) ?? false
-        plan = try c.decodeIfPresent(String.self, forKey: .plan)
-        state = try c.decodeIfPresent(String.self, forKey: .state)
-        provider = try c.decodeIfPresent(String.self, forKey: .provider)
-        currentPeriodEnd = try c.decodeIfPresent(String.self, forKey: .currentPeriodEnd)
+        google = c.read(.google, or: false)
+        apple = c.read(.apple, or: false)
+        twitter = c.read(.twitter, or: false)
     }
 }
 
-struct DailySchedule: Decodable, Sendable, Identifiable {
-    enum Kind: String, Sendable { case quiet = "quiet_hours", archive = "auto_archive" }
+extension SettingsInfo.RawPreferences: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case language, theme, safety, inbox, notifications, privacyStatus, creatorBadge, og
+    }
 
-    let id: String
-    let type: String
-    let startsAt: String?
-    let endsAt: String?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        language = c.readText(.language)
+        theme = c.read(.theme)
+        safety = c.read(.safety)
+        inbox = c.read(.inbox)
+        notifications = c.read(.notifications)
+        privacyStatus = c.readText(.privacyStatus)
+        creatorBadge = c.readText(.creatorBadge)
+        og = c.read(.og)
+    }
+}
 
-    var start: String { String((startsAt ?? "").prefix(5)) }
-    var end: String { String((endsAt ?? "").prefix(5)) }
+extension SettingsInfo.Link: Decodable {
+    private enum CodingKeys: String, CodingKey { case id, type, url, title, position }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeFlexibleID(forKey: .id)
+        type = c.read(.type, or: "")
+        url = c.read(.url, or: "")
+        title = c.readText(.title)
+        position = c.read(.position, or: 0)
+    }
+}
+
+extension BlockedRow: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, targetUserId, isGuest, targetLabel, targetHandle, targetAvatarUrl, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeFlexibleID(forKey: .id)
+        targetUserId = c.readID(.targetUserId)
+        isGuest = c.read(.isGuest) ?? (targetUserId == nil)
+        targetLabel = c.readText(.targetLabel) ?? OnvoConfig.Brand.guestName
+        targetHandle = c.readText(.targetHandle)
+        targetAvatarUrl = c.readText(.targetAvatarUrl)
+        createdAt = c.read(.createdAt)
+    }
 }
