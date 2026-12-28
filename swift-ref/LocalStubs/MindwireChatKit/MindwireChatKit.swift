@@ -1,5 +1,5 @@
 import Foundation
-import MindwireChatCore
+@_exported import MindwireChatCore
 import SwiftUI
 import UIKit
 
