@@ -114,7 +114,9 @@ cp -f swift-ref/Packages/OnvoPlay/Sources/OnvoPlay/Resources/*.js xtool/ONVO.app
 
 rm -rf "$out/ONVO.app"
 cp -a xtool/ONVO.app "$out/ONVO.app"
-cp .apple-linux/receipt.json "$out/xtool-receipt.json"
+if [[ -f .apple-linux/receipt.json ]]; then
+  cp .apple-linux/receipt.json "$out/xtool-receipt.json"
+fi
 
 echo "=== ONVO.app bundle contents ==="
 ls -la "$out/ONVO.app"
