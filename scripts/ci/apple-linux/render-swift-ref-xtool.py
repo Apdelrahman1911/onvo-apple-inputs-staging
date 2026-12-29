@@ -30,6 +30,7 @@ def main() -> None:
         "OnvoSharedGroup": shared_group,
         "ONVO_API_BASE_URL": "https://api.onvo.me/v3",
         "ONVO_WEB_BASE_URL": "https://onvo.me",
+        "ONVO_ANALYTICS_V2": "1",
         "ONVO_FB_APP_ID": "",
         "SCSDKClientId": "",
         "SCSDKRedirectUrl": "onvo://snap-redirect",
