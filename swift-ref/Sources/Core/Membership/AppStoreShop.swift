@@ -94,12 +94,13 @@ final class AppStoreShop: PlanShop {
 
     // MARK: Renewal
 
-    func renewal(of member: UUID) async -> PlanRenewal? {
+    func renewal(of member: UUID?) async -> PlanRenewal? {
         guard let group = await group(),
               let all = try? await Product.SubscriptionInfo.status(for: group) else { return nil }
         for status in all {
             guard case .verified(let transaction) = status.transaction, case .verified(let info) = status.renewalInfo,
-                  transaction.appAccountToken == nil || transaction.appAccountToken == member,
+                  member == nil || transaction.appAccountToken == nil || transaction.appAccountToken == member
+                    || MembershipMath.isGuest(transaction.appAccountToken),
                   let plan = AppStoreProducts.plan(for: transaction.productID) else { continue }
             let trouble: PlanRenewal.Trouble?
             switch status.state {

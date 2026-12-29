@@ -4,8 +4,6 @@ import SwiftUI
 struct PurchaseBar: View {
     @Environment(MembershipStore.self) private var store
     @Environment(ToastCenter.self) private var toasts
-    @Environment(AppRouter.self) private var router
-    let focus: MembershipFocus?
     let offer: PlanOffer?
     /// The page below the bar. The price has to be read, so nothing shows through behind it.
     let surface: Color?
@@ -16,7 +14,7 @@ struct PurchaseBar: View {
     var body: some View {
         VStack(spacing: 10) {
             OnvoButton(title, size: .large, fullWidth: true, isLoading: isBuying, action: act)
-                .disabled(!store.isGuest && !canBuy)
+                .disabled(!canBuy)
             Text(line)
                 .onvoFont(.caption)
                 .foregroundStyle(OnvoColor.textSecondary)
@@ -42,7 +40,6 @@ struct PurchaseBar: View {
     }
 
     private var title: String {
-        if store.isGuest { return tr("membership.action.signIn") }
         guard offer?.plan.tier == .creator else { return tr("membership.action.subscribePlus") }
         return tr(store.canUpgrade ? "membership.action.upgradeCreator" : "membership.action.chooseCreator")
     }
@@ -61,11 +58,6 @@ struct PurchaseBar: View {
     }
 
     private func act() {
-        if store.isGuest {
-            // Back to the plans afterwards. Nothing is bought by itself.
-            router.asMember(.plans) { [router, focus] in router.present(.membership(focus ?? MembershipFocus())) }
-            return
-        }
         guard let plan = offer?.plan else { return }
         Task {
             if let problem = await store.buy(plan) { toasts.error(MembershipWords.problem(problem)) }

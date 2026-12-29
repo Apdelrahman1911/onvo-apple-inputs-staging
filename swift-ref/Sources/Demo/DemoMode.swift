@@ -55,6 +55,12 @@ enum DemoMode {
 
     static var room: Room? { value("demo.room").flatMap(Room.init) }
 
+    /// `-demo.nameless 1`: the purchase of a guest opened this account, and it has no login yet.
+    static var isNameless: Bool { isActive && value("demo.nameless") != nil }
+
+    /// `-demo.tab you`: starts with this tab.
+    static var tab: String? { isActive ? value("demo.tab") : nil }
+
     /// `-demo.business`: Kenji is a studio, and Maya belongs to it.
     static var hasBusiness: Bool { value("demo.business") != nil }
 

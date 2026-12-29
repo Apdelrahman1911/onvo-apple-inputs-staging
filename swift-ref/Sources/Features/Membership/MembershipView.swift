@@ -76,6 +76,9 @@ struct MembershipView: View {
         switch next {
         case .plan: break
         case .back: dismiss()
+        case .login:
+            router.closeLocalSheets()
+            router.open(.settings(.account), in: .you)
         case .rooms:
             router.closeLocalSheets()
             router.open(.rooms(nil), in: .games)

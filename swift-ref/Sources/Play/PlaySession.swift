@@ -172,7 +172,7 @@ final class PlaySession: Identifiable {
     /// Rooms only accept the build that is live now.
     func start() {
         nameSeats()
-        run.launch(needsCurrent: pendingEntry != nil)
+        run.launch(needsCurrent: pendingEntry != nil, fromRoom: pendingEntry != nil)
         if case .join(let room, _) = pendingEntry { lookUpInvitation(room) }
     }
 
@@ -188,7 +188,7 @@ final class PlaySession: Identifiable {
             guard let current = answer.game, current != game.id, let card = try? await api.games.card(current, cache: false),
                   case .join(room, _) = pendingEntry else { return }
             run.end()
-            run.launch(card, needsCurrent: true)
+            run.launch(card, needsCurrent: true, fromRoom: true)
             settings = store.load(for: card.id)
         }
     }
@@ -326,7 +326,7 @@ final class PlaySession: Identifiable {
     var countsAsPlay: Bool { hasAccount && !isPreview && !game.isLink }
 
     private func recordPlay() {
-        guard countsAsPlay else { return }
+        guard countsAsPlay, !OnvoConfig.activityV2 else { return }
         Task { [api, game] in try? await api.library.recordPlay(game.id, version: game.version) }
     }
 

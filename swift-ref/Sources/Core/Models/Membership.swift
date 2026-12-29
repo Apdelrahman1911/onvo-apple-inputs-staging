@@ -121,6 +121,16 @@ enum MembershipMath {
         return UUID(uuidString: "00000000-0000-0000-0000-" + String(format: "%012llx", id))
     }
 
+    /// Who buys without an account. It names nobody: "onvo", "gu" and random digits. The server knows the shape and
+    /// gives such a purchase to the first account that brings it.
+    static func guestToken() -> UUID {
+        UUID(uuidString: guestMark + UUID().uuidString.dropFirst(guestMark.count))!
+    }
+
+    static func isGuest(_ buyer: UUID?) -> Bool { buyer?.uuidString.hasPrefix(guestMark) == true }
+
+    private static let guestMark = "6F6E766F-6775-4573-"
+
     /// What a year saves against twelve months. Nil when there is nothing to show.
     static func yearlySavings(monthly: Decimal, annual: Decimal) -> (amount: Decimal, percent: Int)? {
         let year = monthly * 12

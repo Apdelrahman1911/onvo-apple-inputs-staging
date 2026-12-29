@@ -15,6 +15,12 @@ struct SubscriptionsAPI: Sendable {
         try await client.request(.post("subscriptions/apple", body: ["signed_transaction": signedTransaction]))
     }
 
+    /// Opens the account of a purchase that was made without one, or signs in to it again. The server refuses with
+    /// 409 once that account has a login of its own.
+    func account(signedTransaction: String) async throws -> TokenPair {
+        try await client.request(.post("subscriptions/apple/account", body: ["signed_transaction": signedTransaction], auth: .none))
+    }
+
     /// Asks the payment provider again. `order` names an order on the web.
     @discardableResult
     func sync(order: String? = nil) async throws -> MembershipStatus {

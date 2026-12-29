@@ -211,6 +211,23 @@ function run(mount) {
         storageMode = data.storageMode;
         if (!handlers) {
           try {
+            if (data.milestones === true) {
+              const kinds = ['level.start', 'level.complete', 'level.fail', 'objective.complete', 'tutorial.complete'];
+              const sent = new Set();
+              game.milestone = (kind, milestone) => {
+                if (sent.size >= 32 || !kinds.includes(kind) ||
+                    !Number.isInteger(milestone) || milestone < 1 || milestone > 1024) return;
+                const key = kind + milestone;
+                if (sent.has(key)) return;
+                sent.add(key);
+                const session = view.session;
+                // A game can report its first level inside mount. Queue after
+                // ready without creating an acknowledgement or timeout.
+                queueMicrotask(() => {
+                  try { channel.postMessage({ type: 'milestone', session, kind, milestone }); } catch {}
+                });
+              };
+            }
             handlers = mount(document.body, game) || {};
             const graphics =
               typeof handlers.graphics === 'function' && Array.isArray(handlers.graphicsOptions)

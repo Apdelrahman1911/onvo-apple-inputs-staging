@@ -17,6 +17,11 @@ struct GamesAPI: Sendable {
         .offset(client) { Self.catalog(query, limit: Self.pageSize, offset: $0) }
     }
 
+    /// Ordered Store banners. The first page is the complete selection.
+    var featured: PageSource<Game> {
+        .offset(client) { _ in .get("games/discover/featured", cache: true) }
+    }
+
     /// Published games by ID, in the order of the server. At most 24.
     func cards(_ ids: [String]) async throws -> [Game] {
         let ids = ids.filter(GameID.isValid).prefix(GameLimits.directoryGames)

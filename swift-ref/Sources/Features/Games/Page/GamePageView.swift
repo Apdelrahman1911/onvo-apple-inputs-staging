@@ -24,6 +24,7 @@ private struct GamePageScreen: View {
     @State private var wanted: String?
     @State private var highlighted: String?
     @State private var hasArrived = false
+    @State private var listing = PlayActivity.Listing()
     @FocusState private var isWriting: Bool
     @Namespace private var pictures
 
@@ -81,6 +82,10 @@ private struct GamePageScreen: View {
             await model.start(GamePageModel.Login(choices: choices, people: people, rooms: rooms, user: app.status?.user))
         }
         .task(id: isWatching) { if isWatching { await model.watch() } }
+        .task(id: visibleListingVersion) {
+            guard let version = visibleListingVersion else { return }
+            await listing.open(client: app.api.client, game: target.id, version: version, signedIn: app.phase == .signedIn)
+        }
         .task(id: model.game?.version) { if let game = model.game, !isGone { play.prefetch(game) } }
         .onChange(of: NetworkStatus.shared.isOnline) { _, isOnline in
             if isOnline { Task { await model.load() } }
@@ -98,6 +103,12 @@ private struct GamePageScreen: View {
     /// Nobody looks at the page behind a running game, and offline there is nothing to ask.
     private var isWatching: Bool {
         scenePhase == .active && play.stage != .fullScreen && NetworkStatus.shared.isOnline && !isGone
+    }
+
+    private var visibleListingVersion: Int? {
+        guard OnvoConfig.activityV2, isWatching, target.focus != .play,
+              app.phase == .signedIn || app.phase == .guest else { return nil }
+        return model.game?.version
     }
 
     private var showsPlayBar: Bool {

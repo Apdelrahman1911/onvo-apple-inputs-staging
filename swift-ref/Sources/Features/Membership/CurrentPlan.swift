@@ -4,7 +4,8 @@ import SwiftUI
 struct CurrentPlan: View {
     @Environment(MembershipStore.self) private var store
     @Environment(ToastCenter.self) private var toasts
-    let status: MembershipStatus
+    /// Who bills it: apple, stripe or gift.
+    let provider: String?
     let openBilling: () -> Void
 
     var body: some View { actions.frame(maxWidth: .infinity) }
@@ -20,7 +21,7 @@ struct CurrentPlan: View {
 
     @ViewBuilder
     private var actions: some View {
-        switch status.provider {
+        switch provider {
         case "apple":
             HStack(spacing: OnvoSpacing.sm) {
                 OnvoButton(tr("membership.action.manage"), kind: .secondary, task: { await store.openAppStore(toasts) })

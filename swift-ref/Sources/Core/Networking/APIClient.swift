@@ -135,6 +135,18 @@ actor APIClient {
         try await reading(endpoint, as: type).value
     }
 
+    /// Keep a delayed play observation bound to the sign-in that opened the game.
+    /// A signed-out player uses an app-local guest ID and never sends an access token.
+    func playObservation<T: Decodable>(_ endpoint: Endpoint, login: String?) async throws -> T {
+        let original = await freshIdentity(for: endpoint)
+        if endpoint.auth != .none {
+            guard let login, let original, original.access != nil, original.epoch.uuidString == login
+            else { throw CancellationError() }
+        }
+        let (data, _) = try await perform(endpoint, original: original)
+        return try decodeFullEnvelope(T.self, from: data).data
+    }
+
     /// For answers that must be true now, such as what a read receipt goes out for. It is still
     /// saved for `cached`, but without a connection this throws.
     func fresh<T: Decodable>(_ endpoint: Endpoint, as type: T.Type = T.self) async throws -> T {

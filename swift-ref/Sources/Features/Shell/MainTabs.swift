@@ -116,7 +116,11 @@ private struct GuestInvitation: View {
         EmptyState(art: reason == .messages ? .inbox : .profile,
                        title: tr("shell.guest.\(reason.rawValue).title"),
                        message: tr("shell.guest.\(reason.rawValue).message")) {
-            OnvoButton(tr("shell.guest.signIn")) { router.sheet = .signIn(reason) }
+            VStack(spacing: OnvoSpacing.sm) {
+                OnvoButton(tr("shell.guest.signIn")) { router.sheet = .signIn(reason) }
+                // Subscribing and restoring work without an account.
+                if reason == .profile { OnvoButton(tr("premium.title"), kind: .plain) { router.present(.membership(nil)) } }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(OnvoColor.canvas.ignoresSafeArea())

@@ -4,6 +4,7 @@ import WebKit
 /// between it and the host.
 @MainActor
 final class GameMessageHandler: NSObject, WKScriptMessageHandler {
+    var onInput: (() -> Void)?
     var onConnect: () -> Void = {}
     /// The game has finished loading, as far as one can see.
     var onShown: () -> Void = {}
@@ -16,6 +17,7 @@ final class GameMessageHandler: NSObject, WKScriptMessageHandler {
             onMessage(text, body["gesture"] as? Bool == true)
         } else if let state = body["state"] as? String {
             switch state {
+            case "input": onInput?()
             case "connected": onConnect()
             case "shown": onShown()
             default: break

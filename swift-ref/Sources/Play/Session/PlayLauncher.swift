@@ -20,10 +20,13 @@ struct PlayLauncher: Sendable {
     ///     Otherwise a stored game starts at once, and the release stream reports a newer one.
     /// - Throws: `PlayFailure`, or `CancellationError`.
     func launch(_ card: Game, needsCurrent: Bool, isSignedIn: Bool,
+                willLoad: (@MainActor @Sendable (Game) -> Void)? = nil,
                 progress: @escaping @Sendable (Double) -> Void) async throws -> Launch {
         do {
             let (game, isOffline) = try await current(card, needsCurrent: needsCurrent)
             guard isSignedIn || (game.allowsGuests && !isPreview) else { throw PlayFailure.signIn }
+            try Task.checkCancellation()
+            await willLoad?(game)
             let content = try await content(of: game, progress: progress)
             return Launch(game: game, page: try await page(of: game, content: content), isOffline: isOffline)
         } catch {

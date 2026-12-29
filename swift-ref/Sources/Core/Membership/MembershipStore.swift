@@ -3,8 +3,9 @@ import Observation
 
 /// The plan of this login: what it opens, and buying or restoring it.
 ///
-/// Access follows the server alone. A purchase shows as "finishing activation" until the server
-/// has confirmed it, and nothing is for sale while one waits.
+/// Access of a member follows the server alone. A purchase shows as "finishing activation" until the
+/// server has confirmed it, and nothing is for sale while one waits. Somebody without an account can
+/// subscribe too, see MembershipStore+Guest.swift. Then the App Store alone decides.
 @MainActor @Observable
 final class MembershipStore {
     enum Activity: Equatable { case idle, buying, restoring, checking }
@@ -34,11 +35,13 @@ final class MembershipStore {
     var welcome: Membership?
     /// Nil for a guest.
     private(set) var account: String?
+    /// What a guest pays for on this device, until it has an account.
+    var guestPlan: AppleReceipt?
     /// What the sign-in says about the plan, until the first answer.
     private var signedInWithPlus = false
 
-    var tier: Membership? { status.value?.tier }
-    var hasPlus: Bool { status.value?.plusActive ?? signedInWithPlus }
+    var tier: Membership? { isGuest ? guestPlan?.plan.tier : status.value?.tier }
+    var hasPlus: Bool { isGuest ? guestPlan != nil : status.value?.plusActive ?? signedInWithPlus }
     var isCreator: Bool { tier == .creator }
     var isGuest: Bool { account == nil }
 
@@ -50,7 +53,7 @@ final class MembershipStore {
 
     var sellsCreator: Bool { sellablePlans.contains { $0.tier == .creator } }
     /// Only a plan that Apple bills can move up. Apple settles the difference.
-    var canUpgrade: Bool { tier == .plus && status.value?.provider == "apple" && sellsCreator }
+    var canUpgrade: Bool { tier == .plus && (isGuest || status.value?.provider == "apple") && sellsCreator }
     var paymentIssue: PaymentIssue? { status.value?.paymentIssue(renewal: renewal) }
     var closingWarning: ClosingWarning? { status.value?.closingWarning(renewal: renewal) }
 
@@ -58,7 +61,9 @@ final class MembershipStore {
     @ObservationIgnored let shop: any PlanShop
     @ObservationIgnored let now: () -> Date
     @ObservationIgnored let sleep: @Sendable (TimeInterval) async throws -> Void
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
+    /// Opens the account of a guest's purchase and signs in there. Set by the app.
+    @ObservationIgnored var openAccount: (@MainActor (PlanPurchase) async -> OpenedAccount)?
     @ObservationIgnored private var onChange: (@MainActor () async -> Void)?
     @ObservationIgnored private var loadedAt: Date?
     @ObservationIgnored private var offersTurn = 0
@@ -86,7 +91,7 @@ final class MembershipStore {
 
     deinit { listening?.cancel() }
 
-    /// The buyer as Apple carries it. Without one nothing can be bought.
+    /// The buyer as Apple carries it. Nil for a guest.
     var member: UUID? { MembershipMath.accountToken(userID: account) }
     var memory: MembershipMemory? { account.map { MembershipMemory(member: $0, defaults: defaults) } }
 
@@ -117,9 +122,11 @@ final class MembershipStore {
     /// The end of the login. An unfinished transaction stays with StoreKit for the next one.
     func signedOut() {
         listening?.cancel()
+        listening = nil
         retries.values.forEach { $0.cancel() }
         retries = [:]
         account = nil
+        guestPlan = nil
         signedInWithPlus = false
         loadedAt = nil
         onChange = nil
@@ -131,12 +138,17 @@ final class MembershipStore {
         welcome = nil
     }
 
+    /// What happens in the App Store while the app runs. Starting again changes nothing for a guest.
+    func listenAsGuest() {
+        if listening == nil { listen() }
+    }
+
     private func listen() {
         listening?.cancel()
         listening = Task { [weak self, shop] in
             for await purchase in shop.updates() {
                 guard let self, !Task.isCancelled else { return }
-                await self.arrived(purchase)
+                if self.isGuest { await self.startAsGuest() } else { await self.arrived(purchase) }
             }
         }
     }
@@ -217,16 +229,17 @@ final class MembershipStore {
     }
 
     func refreshRenewal() async {
-        guard let member else { return }
-        let next = await shop.renewal(of: member)
-        if self.member == member { renewal = next }
+        guard member != nil || guestPlan != nil else { return }
+        let asker = member
+        let next = await shop.renewal(of: asker)
+        if member == asker { renewal = next }
     }
 
     /// Keeps prices and the renewal line right while the plans are on screen.
     func watchShop() async {
         for await _ in shop.changes() {
             await loadOffers()
-            await refreshRenewal()
+            if isGuest { await startAsGuest() } else { await refreshRenewal() }
         }
     }
 }

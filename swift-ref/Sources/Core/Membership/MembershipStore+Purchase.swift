@@ -16,6 +16,7 @@ extension MembershipStore {
     /// would refuse. Returns what went wrong, or nil when it went well, was cancelled, or a card
     /// on the screen explains it.
     func buy(_ plan: MembershipPlan) async -> ShopProblem? {
+        if isGuest { return await buyAsGuest(plan) }
         guard activity == .idle, verifyingSince == nil, let member else { return nil }
         activity = .buying
         notice = nil
@@ -46,12 +47,12 @@ extension MembershipStore {
     }
 
     private func gate(_ plan: MembershipPlan, _ member: UUID) async throws -> MembershipRules.Gate {
-        let history = await shop.history()
-        let gate = MembershipRules.gate(plan, status: try await confirm(), history: history, member: member, now: now())
+        let history = await shop.history(), owner = MembershipMath.accountToken(userID: guestOwner)
+        let gate = MembershipRules.gate(plan, status: try await confirm(), history: history, member: member, guestOwner: owner, now: now())
         guard case .cancelOrder(let order) = gate else { return gate }
         // Paid in the meantime, or the payment service does not answer: then it may still go through.
         guard (try? await take { try await self.api.subscriptions.cancelCheckout(order: order) }) != nil else { return .webPayment }
-        return MembershipRules.gate(plan, status: try await confirm(), history: history, member: member, now: now())
+        return MembershipRules.gate(plan, status: try await confirm(), history: history, member: member, guestOwner: owner, now: now())
     }
 
     private func pay(_ plan: MembershipPlan, _ member: UUID) async -> ShopProblem? {
@@ -76,6 +77,7 @@ extension MembershipStore {
     // MARK: Restoring
 
     func restore() async -> Restored {
+        if isGuest { return await restoreAsGuest() }
         guard activity == .idle, member != nil else { return .cancelled }
         activity = .restoring
         defer { activity = .idle }
@@ -107,10 +109,10 @@ extension MembershipStore {
         }
     }
 
-    /// The running purchase of this member. Very old ones do not say whose they are.
+    /// The running purchase of this member, also from before they had an account. Very old ones do not say whose they are.
     private func newest(of member: UUID) async -> PlanPurchase? {
         await shop.open()
-            .filter { $0.receipt.isCurrent(at: now()) && ($0.receipt.buyer == nil || $0.receipt.buyer == member) }
+            .filter { $0.receipt.isCurrent(at: now()) && ($0.receipt.buyer == nil || $0.receipt.buyer == member || MembershipMath.isGuest($0.receipt.buyer)) }
             .max { ($0.receipt.expires ?? .distantPast) < ($1.receipt.expires ?? .distantPast) }
     }
 

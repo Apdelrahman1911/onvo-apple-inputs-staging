@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The newest games as large posters. It moves only by hand.
+/// The Store's featured games as large posters. It moves only by hand.
 struct FeaturedPager: View {
     let games: [Game]
     let layout: StoreLayout

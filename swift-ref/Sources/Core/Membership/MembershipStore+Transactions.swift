@@ -63,6 +63,7 @@ extension MembershipStore {
             guard self.member == member else { return .left }
             await finish(purchase)
             keep(receipt)
+            if MembershipMath.isGuest(receipt.buyer) { guestOwner = account }
             notice = nil
             verifyingSince = nil
             if celebrates, isNews, before != nil { welcome = tier }
@@ -109,12 +110,12 @@ extension MembershipStore {
     private func refuse(_ receipt: AppleReceipt, _ reason: Notice, _ isAsked: Bool) -> Delivery {
         refused.insert(receipt.id)
         verifyingSince = nil
-        // An old purchase of somebody else on this phone is no news for this member.
-        if isAsked || receipt.buyer == member { notice = reason }
+        // An old purchase of somebody else on this phone is no news for this member. One without a name could be theirs.
+        if isAsked || receipt.buyer == member || MembershipMath.isGuest(receipt.buyer) { notice = reason }
         return .refused
     }
 
-    private func finish(_ purchase: PlanPurchase) async {
+    func finish(_ purchase: PlanPurchase) async {
         guard finished.insert(purchase.receipt.id).inserted else { return }
         await purchase.finish()
     }

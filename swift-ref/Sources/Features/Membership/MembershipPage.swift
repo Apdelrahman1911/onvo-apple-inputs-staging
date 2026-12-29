@@ -7,6 +7,7 @@ struct MembershipPage: View {
     @Environment(MembershipStore.self) private var store
     @Environment(SettingsStore.self) private var settings
     @Environment(AppModel.self) private var app
+    @Environment(AppRouter.self) private var router
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.colorScheme) private var scheme
@@ -56,7 +57,7 @@ struct MembershipPage: View {
             SafariView(url: page.url).ignoresSafeArea()
         }
         .sheet(isPresented: $editsCard) { LinkCardEditor() }
-        .onChange(of: store.status.value?.plan, initial: true) { _, past in choice.suggest(past) }
+        .onChange(of: store.status.value?.plan ?? store.guestPlan?.plan, initial: true) { _, past in choice.suggest(past) }
     }
 
     // MARK: Top
@@ -65,16 +66,17 @@ struct MembershipPage: View {
         MembershipWords.brand(shownTier)
     }
 
-    private var isMember: Bool { store.status.value?.tier != nil }
+    private var hasPlan: Bool { store.tier != nil }
     private var isForRemix: Bool { focus?.topic == .remix }
     /// What the member has, or what is looked at.
-    private var shownTier: Membership { store.status.value?.tier ?? tier }
+    private var shownTier: Membership { store.tier ?? tier }
 
     private func hero(topInset: CGFloat) -> some View {
-        let line = store.status.value.flatMap { $0.tier == nil ? nil : $0.line(renewal: store.renewal) }
+        let line = store.isGuest ? store.guestLine : store.status.value.flatMap { $0.tier == nil ? nil : $0.line(renewal: store.renewal) }
+        let billing = store.isGuest ? tr("membership.state.billedApple") : store.status.value.map(CurrentPlan.billing)
         let purpose = tr(shownTier == .plus ? "membership.purpose.plus" : isForRemix ? "membership.purpose.remix" : "membership.purpose.creator")
-        return PlanHero(art: isMember ? seal(shownTier) : tier.seal, title: title, text: line.map(MembershipWords.line) ?? purpose,
-                        note: isMember ? store.status.value.map(CurrentPlan.billing) : nil, topInset: topInset,
+        return PlanHero(art: hasPlan ? seal(shownTier) : tier.seal, title: title, text: line.map(MembershipWords.line) ?? purpose,
+                        note: hasPlan ? billing : nil, topInset: topInset,
                         surface: isPushed ? OnvoColor.canvas : OnvoColor.sheet)
     }
 
@@ -94,7 +96,7 @@ struct MembershipPage: View {
                 PlanSkeleton()
             }
         } else if store.isGuest {
-            offer
+            if let tier = store.tier { guest(tier) } else { offer }
         } else if let status = store.status.value {
             if let tier = status.tier { member(status, tier) } else { offer }
         } else if store.status.error != nil {
@@ -125,6 +127,8 @@ struct MembershipPage: View {
         VStack(spacing: OnvoSpacing.lg) {
             PlainTabs(selection: $choice.tier, choices: [Membership.plus, .creator].map { Choice($0, MembershipWords.name($0)) }, arrangement: .equal)
                 .accessibilityLabel(tr("membership.plan.label"))
+            // Read before the prices: what happens without an account.
+            if store.isGuest, isForSale { InfoNote(tr("membership.guest.note"), icon: .person, tone: .highlight) }
             if isForSale {
                 PlanChooser(choice: $choice, isRaised: !isPushed) { Task { await store.loadOffers() } }
             } else if store.verifyingSince == nil, store.sellablePlans.isEmpty {
@@ -144,9 +148,7 @@ struct MembershipPage: View {
 
     private var showsBar: Bool {
         guard isForSale, !isUnknown else { return false }
-        if !store.isGuest {
-            guard let status = store.status.value, status.tier == nil || store.canUpgrade else { return false }
-        }
+        guard store.isGuest || store.status.value != nil, store.tier == nil || store.canUpgrade else { return false }
         // Without a price there is nothing to agree to. While it loads the button waits in its place.
         return shown != nil || store.offers.isLoading
     }
@@ -155,7 +157,7 @@ struct MembershipPage: View {
     private var isBarInline: Bool { typeSize.isAccessibilitySize || height == .compact }
 
     private var bar: some View {
-        PurchaseBar(focus: focus, offer: shown, surface: isBarInline ? nil : isPushed ? OnvoColor.canvas : OnvoColor.sheet)
+        PurchaseBar(offer: shown, surface: isBarInline ? nil : isPushed ? OnvoColor.canvas : OnvoColor.sheet)
             // iOS 26 turns a bar over dark art dark. This one stands on the page and keeps its colors.
             .environment(\.colorScheme, scheme)
     }
@@ -164,11 +166,24 @@ struct MembershipPage: View {
         PlanBenefitBoard(tier: tier, first: PlanBenefit(focus?.topic), isRaised: !isPushed)
     }
 
+    // MARK: Guest
+
+    /// Paid, and its account is not open yet, or belongs to somebody with a login.
+    @ViewBuilder
+    private func guest(_ tier: Membership) -> some View {
+        CurrentPlan(provider: "apple", openBilling: openBilling).padding(.bottom, -OnvoSpacing.md)
+        InfoNote(tr("membership.guest.later"), icon: .personPlus, tone: .highlight, actionTitle: tr("shell.guest.signIn")) {
+            router.asMember(.plans) { [router] in router.present(.membership(MembershipFocus())) }
+        }
+        upgrade
+        benefits(tier)
+        PlanFooter(showsTerms: store.canUpgrade && shown != nil, showsAINote: tier == .creator || store.canUpgrade)
+    }
+
     // MARK: Member
 
     @ViewBuilder
-    private func member(_ status: MembershipStatus, _ tier: Membership) -> some View {
-        CurrentPlan(status: status, openBilling: openBilling)
+    private var upgrade: some View {
         if store.canUpgrade {
             VStack(spacing: OnvoSpacing.xl) {
                 SectionHeader(tr("membership.plan.creator"), subtitle: tr("membership.purpose.creator"))
@@ -176,6 +191,18 @@ struct MembershipPage: View {
                 if showsBar, isBarInline { bar }
             }
         }
+    }
+
+    @ViewBuilder
+    private func member(_ status: MembershipStatus, _ tier: Membership) -> some View {
+        CurrentPlan(provider: status.provider, openBilling: openBilling)
+        if app.needsLogin {
+            InfoNote(tr("membership.guest.more"), icon: .key, tone: .highlight, actionTitle: tr("membership.guest.addLogin")) {
+                router.closeLocalSheets()
+                router.open(.settings(.account), in: .you)
+            }
+        }
+        upgrade
         if tier == .creator { CreatorBadgePicker(isRaised: !isPushed) }
         benefits(tier)
         GroupedSection(isRaised: !isPushed) {
@@ -209,7 +236,7 @@ private struct PlanFooter: View {
 
     var body: some View {
         VStack(spacing: OnvoSpacing.lg) {
-            if !store.isGuest, store.status.value?.provider != "stripe" || store.tier == nil {
+            if store.status.value?.provider != "stripe" || store.tier == nil {
                 let isRestoring = store.activity == .restoring
                 Button(action: restore) {
                     HStack(spacing: OnvoSpacing.sm) {

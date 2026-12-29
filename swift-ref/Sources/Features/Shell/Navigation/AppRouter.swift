@@ -297,7 +297,7 @@ final class AppRouter {
 
         case .myLink: member(.profile) { $0.present(.myLink) }
         case .settings(let section): member(.settings) { $0.open(.settings(section), in: .you) }
-        case .membership(let plan): member(.plans) { $0.present(.membership(MembershipFocus(plan: plan))) }
+        case .membership(let plan): present(.membership(MembershipFocus(plan: plan)))
         case .signIn: asMember(.general) {}
         case .resetPassword(let token): present(.resetPassword(token: token))
         case .verifyEmail(let token): present(.verifyEmail(token: token))

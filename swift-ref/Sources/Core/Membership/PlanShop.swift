@@ -18,7 +18,8 @@ protocol PlanShop: AnyObject {
     func updates() -> AsyncStream<PlanPurchase>
     /// The country or the state of a subscription changed.
     func changes() -> AsyncStream<Void>
-    func renewal(of member: UUID) async -> PlanRenewal?
+    /// - Parameter member: nil for whatever this Apple Account pays.
+    func renewal(of member: UUID?) async -> PlanRenewal?
     func buy(_ plan: MembershipPlan, for member: UUID) async throws -> PurchaseOutcome
     /// Asks Apple again. This can show the password prompt.
     func sync() async throws

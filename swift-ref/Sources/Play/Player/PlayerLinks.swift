@@ -17,10 +17,11 @@ struct PlayerLinks {
         router.open(.game(GameTarget(session.game)))
     }
 
+    /// Over the app and not over the game: from there a guest may want to sign in, which ends the game of the guest.
     func openPlansAsGuest() {
         afterSheet {
             router.makeRoom()
-            router.asMember(.plans) { [router] in router.present(.membership(Self.voicePlans)) }
+            router.present(.membership(Self.voicePlans))
         }
     }
 

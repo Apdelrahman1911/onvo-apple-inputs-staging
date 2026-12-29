@@ -27,6 +27,7 @@ final class GameHost: NSObject {
     /// Often enough for a world that others see, and half the work of a game on screen.
     private static let beat = Duration.milliseconds(33)
 
+    var onInput: (() -> Void)?
     /// The page stopped, was replaced, or could not load.
     var onStop: (() -> Void)?
     /// The game has something to show. This comes once per page, some time after it is ready.
@@ -124,6 +125,10 @@ final class GameHost: NSObject {
         controller.addUserScript(GameScripts.awake)
         controller.addUserScript(GameScripts.start)
         controller.addUserScript(GameScripts.relay)
+        if onInput != nil {
+            messages.onInput = { [weak self] in self?.onInput?() }
+            controller.addUserScript(GameScripts.activity)
+        }
         controller.add(rules)
         controller.add(messages, contentWorld: GameScripts.world, name: GameScripts.handler)
 
@@ -317,6 +322,7 @@ final class GameHost: NSObject {
 
     /// Ends the page and lets go of everything. A host is not used again after this.
     func tearDown() {
+        onInput = nil
         onStop = nil
         onShown = nil
         unload()

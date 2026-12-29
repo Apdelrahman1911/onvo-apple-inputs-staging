@@ -7,6 +7,8 @@ final class GameShelf {
     private(set) var games: [Game] = []
     /// The server has answered. Until then every visit asks again.
     private(set) var isSettled = false
+    /// Older servers can lack a shelf. An empty successful page is still authoritative.
+    private(set) var isUnavailable = false
     @ObservationIgnored private let source: PageSource<Game>
     /// Only the answer to the last question counts.
     @ObservationIgnored private var turn = 0
@@ -17,7 +19,18 @@ final class GameShelf {
         turn += 1
         let current = turn
         if games.isEmpty, let saved = await source.cached(), current == turn { games = saved.items }
-        guard let fresh = try? await source.load(nil), current == turn else { return }
+        let fresh: ListPage<Game>
+        do {
+            fresh = try await source.load(nil)
+        } catch {
+            if current == turn, let error = error as? APIError, [404, 405].contains(error.httpStatus) {
+                isUnavailable = true
+                isSettled = false
+            }
+            return
+        }
+        guard current == turn else { return }
+        isUnavailable = false
         if fresh.items != games { games = fresh.items }
         isSettled = fresh.failure == nil
     }
@@ -37,5 +50,6 @@ final class GameShelf {
         turn += 1
         games = []
         isSettled = false
+        isUnavailable = false
     }
 }

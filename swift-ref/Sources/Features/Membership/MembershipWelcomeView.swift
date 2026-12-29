@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Greets a member once after a first activation.
 struct MembershipWelcomeView: View {
-    enum Next { case rooms, back, plan }
+    enum Next { case rooms, back, plan, login }
 
     let tier: Membership
     /// The plans were opened from a locked feature, which is open now.
@@ -29,7 +29,13 @@ struct MembershipWelcomeView: View {
                              isSealed: hasLanded || reduceMotion, surface: isRaised ? OnvoColor.sheet : OnvoColor.canvas)
                         .accessibilityFocused($isTitleFocused)
                     VStack(spacing: OnvoSpacing.section) {
-                        if tier == .creator {
+                        // The purchase opened the account. A way to sign in is an offer, never a condition.
+                        if app.needsLogin {
+                            InfoNote(tr("membership.guest.more"), icon: .key, tone: .highlight, actionTitle: tr("membership.guest.addLogin")) { onNext(.login) }
+                        }
+                        if !app.isMember {
+                            EmptyView()
+                        } else if tier == .creator {
                             CreatorBadgePicker(isRaised: isRaised)
                         } else {
                             VStack(alignment: .leading, spacing: OnvoSpacing.xl) {
@@ -42,10 +48,12 @@ struct MembershipWelcomeView: View {
                             .cardSurface(isRaised: isRaised)
                         }
                         VStack(spacing: OnvoSpacing.sm) {
-                            OnvoButton(tr(returns ? "membership.welcome.continue" : "membership.welcome.rooms"), size: .large, fullWidth: true) {
-                                onNext(returns ? .back : .rooms)
+                            OnvoButton(tr(returns || !app.isMember ? "membership.welcome.continue" : "membership.welcome.rooms"), size: .large, fullWidth: true) {
+                                onNext(returns || !app.isMember ? .back : .rooms)
                             }
-                            OnvoButton(tr("membership.welcome.plan"), kind: .plain, fullWidth: true) { onNext(.plan) }
+                            if app.isMember {
+                                OnvoButton(tr("membership.welcome.plan"), kind: .plain, fullWidth: true) { onNext(.plan) }
+                            }
                         }
                     }
                     .padding(.horizontal, OnvoSpacing.page)
@@ -62,7 +70,7 @@ struct MembershipWelcomeView: View {
             // The seal lands on the face once the page is there.
             try? await Task.sleep(for: .milliseconds(350))
             withOnvoAnimation(OnvoMotion.pop) { hasLanded = true }
-            if tier == .creator { await settings.load() }
+            if tier == .creator, app.isMember { await settings.load() }
             // VoiceOver takes the focus only once the page has settled.
             try? await Task.sleep(for: .milliseconds(500))
             isTitleFocused = true
@@ -70,8 +78,10 @@ struct MembershipWelcomeView: View {
     }
 
     private var text: String {
+        // Paid, and the server did not answer yet.
+        if !app.isMember { return tr("membership.guest.later") }
         if tier == .creator { return tr("membership.welcome.creatorBody") }
-        guard let user = app.status?.user, let name = user.displayName ?? user.username else { return tr("membership.welcome.bodyNoName") }
+        guard !app.needsLogin, let user = app.status?.user, let name = user.displayName ?? user.username else { return tr("membership.welcome.bodyNoName") }
         return tr("membership.welcome.body", ["name": name])
     }
 

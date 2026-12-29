@@ -62,29 +62,8 @@ struct PlusLock: View {
 }
 
 extension View {
-    /// Opens the plans over this view. A guest signs in first and then sees them.
+    /// Opens the plans over this view, with or without an account: nobody has to register to subscribe.
     func plansSheet(isPresented: Binding<Bool>, focus: MembershipFocus) -> some View {
-        modifier(PlansSheet(isPresented: isPresented, focus: focus))
-    }
-}
-
-private struct PlansSheet: ViewModifier {
-    @Binding var isPresented: Bool
-    let focus: MembershipFocus
-    @Environment(AppRouter.self) private var router
-    @State private var isShown = false
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: isPresented) { _, wants in
-                guard wants else { return isShown = false }
-                if router.isMember() {
-                    isShown = true
-                } else {
-                    isPresented = false
-                    router.asMember(.plans) { [router, focus] in router.present(.membership(focus)) }
-                }
-            }
-            .sheet(isPresented: $isShown, onDismiss: { isPresented = false }) { MembershipView(focus: focus) }
+        sheet(isPresented: isPresented) { MembershipView(focus: focus) }
     }
 }

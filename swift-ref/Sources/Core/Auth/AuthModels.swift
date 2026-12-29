@@ -34,6 +34,8 @@ struct Status: Decodable, Sendable, Equatable {
         let emailVerified: Bool
         let plusActive: Bool
         var profileSetupRequired: Bool?
+        /// False for an account that a purchase opened, until a way to sign in is added.
+        var hasLogin: Bool?
     }
     struct Counts: Decodable, Sendable, Equatable {
         var unreadNotifications: Int

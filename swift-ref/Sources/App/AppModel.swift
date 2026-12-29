@@ -90,6 +90,7 @@ final class AppModel {
         } else {
             // A tapped link has to lead somewhere, also on a phone without an account.
             phase = router.hasWaitingLink || UserDefaults.standard.bool(forKey: Self.guestKey) ? .guest : .signedOut
+            await session.membership.start(for: self)
         }
         waitingPush = nil
         // Guests can ask questions and see stories with it.
@@ -218,7 +219,7 @@ final class AppModel {
     /// The app came back to the front.
     func returned() async {
         if isRegionBlocked { await checkRegion() }
-        guard isMember else { return }
+        guard isMember else { return await session.membership.start(for: self) }
         session.live.start()
         await refreshStatus()
         // The permission may have been given in the system's settings.

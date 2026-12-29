@@ -51,6 +51,9 @@ final class GameRun {
     /// Nil for guests.
     @ObservationIgnored private(set) var accountID: String?
     @ObservationIgnored private var isIdentified = false
+    @ObservationIgnored private var activity: PlayActivity?
+    // Switching back to a game in the same room resumes that play.
+    @ObservationIgnored private var plays: [String: PlayActivity] = [:]
     @ObservationIgnored private let launcher: PlayLauncher
     @ObservationIgnored private let account: any PlayAccount
     @ObservationIgnored private let files: PlayFiles
@@ -99,10 +102,26 @@ final class GameRun {
 
     // MARK: Start
 
+    private func observe(_ release: Game, room: Bool) {
+        guard OnvoConfig.activityV2, !isPreview, !Task.isCancelled else { return }
+        let key = "\(release.id):\(release.version)"
+        if let prior = plays[key] {
+            activity = prior
+        } else {
+            let play = PlayActivity(client: launcher.api.client, game: release.id, version: release.version,
+                                    login: sessionID, room: room)
+            activity = play
+            plays[key] = play
+            play.attempt()
+        }
+        activity?.presence(interactive: false, room: isInRoom)
+    }
+
     /// - Parameters:
     ///   - card: another game than the one before. Nil starts the same again.
     ///   - needsCurrent: only the build that is live now will do.
-    func launch(_ card: Game? = nil, needsCurrent: Bool) {
+    ///   - fromRoom: the entry point is a room invitation or room creation.
+    func launch(_ card: Game? = nil, needsCurrent: Bool, fromRoom: Bool = false) {
         if let card { game = card }
         prepare { [launcher, account, game] run in
             let sessionID = await account.sessionID()
@@ -110,7 +129,16 @@ final class GameRun {
             run.sessionID = sessionID
             run.isIdentified = true
             run.hasAccount = sessionID != nil
-            let launch = try await launcher.launch(game, needsCurrent: needsCurrent, isSignedIn: sessionID != nil, progress: run.progress())
+            try Task.checkCancellation()
+            run.observe(game, room: fromRoom)
+            let launch = try await launcher.launch(game, needsCurrent: needsCurrent, isSignedIn: sessionID != nil,
+                willLoad: { [weak run] release in
+                    // A stored card may point to a superseded release.
+                    if release.version != game.version {
+                        run?.activity?.finish()
+                        run?.observe(release, room: fromRoom)
+                    }
+                }, progress: run.progress())
             try Task.checkCancellation()
             run.accountID = accountID
             let host = try run.setUp(launch.game).host
@@ -123,7 +151,7 @@ final class GameRun {
     /// game is on the device: people, chat and voice go on while it loads.
     func follow() {
         guard let old = engine?.session else { return }
-        end()
+        end(switching: true)
         prepare { [launcher] run in
             let move: RoomMove
             do {
@@ -135,6 +163,7 @@ final class GameRun {
             do {
                 card = try await launcher.card(of: move)
                 try Task.checkCancellation()
+                run.observe(card, room: true)
                 let new = try run.setUp(card)
                 host = new.host
                 guard await new.engine.session.take(move.link) else { throw PlayFailure.leftBehind }
@@ -154,6 +183,7 @@ final class GameRun {
     func reloadPage() {
         guard let host else { return launch(needsCurrent: false) }
         needsPage = false
+        if activity == nil { observe(game, room: isInRoom) }
         prepare { [launcher, game] run in
             let page = try await launcher.page(of: game)
             try Task.checkCancellation()
@@ -200,6 +230,7 @@ final class GameRun {
             }
         }
         let host = GameHost(session: engine.session)
+        if OnvoConfig.activityV2 && !isPreview { host.onInput = { [weak self] in self?.activity?.input() } }
         host.onStop = { [weak self] in self?.pageStopped() }
         host.onShown = { [weak self] in self?.pageShown() }
         self.host = host
@@ -213,7 +244,7 @@ final class GameRun {
         forgetPage()
         setPhase(.preparing(progress: nil))
         host.load(page)
-        wait(Self.startLimit) { $0.fail(.startFailed) }
+        wait(Self.startLimit) { $0.fail(.startFailed, timedOut: true) }
     }
 
     private func wait(_ limit: Int, then act: @escaping @MainActor (GameRun) -> Void) {
@@ -250,6 +281,7 @@ final class GameRun {
         sentFocus = nil
         sentSound = nil
         isReady = true
+        activity?.ready()
         sendSettings()
         // The game may still have a lot to load, and a loading screen of its own for it.
         if isShown { return reveal() }
@@ -270,7 +302,16 @@ final class GameRun {
     // MARK: End of a page
 
     /// The page goes with it. It could still be busy, or play on below the message.
-    private func fail(_ failure: PlayFailure) {
+    private func fail(_ failure: PlayFailure, timedOut: Bool = false) {
+        let reason: PlayActivity.Failure = switch failure {
+        case .offline, .service: .network
+        case .stopped, .startFailed: timedOut ? .timeout : .runtime
+        case .storageFull: .archive
+        default: .unknown
+        }
+        activity?.finish(failure: reason)
+        plays.removeValue(forKey: "\(game.id):\(game.version)")
+        activity = nil
         starting?.cancel()
         host?.unload()
         forgetPage()
@@ -300,7 +341,14 @@ final class GameRun {
     /// Ends the page and the engine, and with it a room.
     /// - Returns: when the service knows that the seat is free.
     @discardableResult
-    func end() -> Task<Void, Never> {
+    func end(switching: Bool = false) -> Task<Void, Never> {
+        if switching {
+            activity?.presence(interactive: false, room: true)
+        } else {
+            for play in plays.values { play.finish() }
+            plays.removeAll()
+        }
+        activity = nil
         launching?.cancel()
         starting?.cancel()
         listening?.cancel()
@@ -328,6 +376,7 @@ final class GameRun {
 
     private func updatePresence() {
         host?.presence = presence
+        activity?.presence(interactive: isInteractive, room: isInRoom)
         host?.isInRoom = isInRoom
         host?.isInBackground = appState == .background
         sendFocus()

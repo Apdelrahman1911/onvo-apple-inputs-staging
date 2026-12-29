@@ -28,7 +28,8 @@ struct SettingsHome: View {
             Button(tr("shell.signOut"), role: .destructive) { signOut() }
             Button(tr("confirm.cancel"), role: .cancel) {}
         } message: {
-            Text(exit.isInRoom ? tr("settings.signOut.text") + " " + tr("settings.signOut.roomText") : tr("settings.signOut.text"))
+            let text = tr(app.needsLogin ? "membership.guest.signOut" : "settings.signOut.text")
+            Text(exit.isInRoom ? text + " " + tr("settings.signOut.roomText") : text)
         }
     }
 

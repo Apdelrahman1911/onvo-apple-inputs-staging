@@ -36,6 +36,27 @@ extension AppModel {
         await memberArrived()
     }
 
+    /// What a guest bought opens an account by itself, or the same one again after a restore. Nobody is asked for
+    /// anything. The person goes on where they are, now as a member.
+    func openAccount(of purchase: PlanPurchase) async -> MembershipStore.OpenedAccount {
+        guard !isMember, phase != .launching else { return .later }
+        do {
+            let pair = try await api.subscriptions.account(signedTransaction: purchase.signed)
+            guard !isMember else { return .later }
+            await signIn(with: pair)
+            guard isMember else { return .later }
+            session.membership.welcome = purchase.receipt.plan.tier
+            return .opened
+        } catch let error as APIError where error.httpStatus == 409 {
+            return .hasLogin
+        } catch {
+            return .later
+        }
+    }
+
+    /// This account has no email, password or provider yet. Only its purchase leads back to it.
+    var needsLogin: Bool { isMember && (status?.user.hasLogin == false || DemoMode.isNameless) }
+
     /// The same person with a new password. Their screens stay as they are.
     private func renewLogin(_ pair: TokenPair) async {
         await authenticator.applyUserSession(pair)

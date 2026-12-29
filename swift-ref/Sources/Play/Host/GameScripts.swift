@@ -9,6 +9,20 @@ enum GameScripts {
 
     static let relay = WKUserScript(source: source("relay"), injectionTime: .atDocumentStart,
                                     forMainFrameOnly: true, in: world)
+    /// Only in the opt-in host. No coordinates, key values or event payloads cross the bridge.
+    static let activity = WKUserScript(source: """
+        (() => {
+          let last = -Infinity;
+          function input(event) {
+            if (!event.isTrusted || performance.now() - last < 1000) return;
+            last = performance.now();
+            webkit.messageHandlers.onvo.postMessage({ state: 'input' });
+          }
+          for (const type of ['pointerdown', 'pointermove', 'keydown'])
+            addEventListener(type, input, { capture: true, passive: true });
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world)
+
     /// Notices when the game has something to show. The relay starts it.
     static let start = WKUserScript(source: source("start"), injectionTime: .atDocumentStart,
                                     forMainFrameOnly: true, in: world)

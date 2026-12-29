@@ -7,8 +7,13 @@ struct ProjectAnalytics: View {
     let project: Project?
     @State private var period = CreatorReport.Period.month
     @State private var reports: [CreatorReport.Period: LoadState<CreatorReport>] = [:]
+    @State private var details: [CreatorReport.Period: LoadState<CreatorEngagement?>] = [:]
+    @State private var panel = Panel.overview
     @State private var metric = Metric.plays
+    @State private var sourceMetric = Metric.plays
     @Environment(AppModel.self) private var app
+
+    enum Panel { case overview, audience, engagement, discovery }
 
     enum Metric: CaseIterable, Identifiable {
         case plays, players, playtime, opens
@@ -32,34 +37,59 @@ struct ProjectAnalytics: View {
             }
         }
 
+        func count(_ source: CreatorReport.Source) -> Int {
+            switch self {
+            case .plays: source.starts
+            case .players: source.players ?? 0
+            case .opens: source.opens
+            case .playtime: 0 // Playtime isn't attributed to a source.
+            }
+        }
+
         @MainActor func text(_ value: Int) -> String { self == .playtime ? InsightText.duration(value) : OnvoFormat.compact(value) }
     }
 
     var body: some View {
         VStack(spacing: OnvoSpacing.section) {
-            Picker(tr("studio.tab.analytics"), selection: $period) {
-                ForEach(CreatorReport.Period.allCases, id: \.self) { Text(verbatim: InsightText.days($0.rawValue)).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPills(selection: $period, choices: CreatorReport.Period.allCases.map {
+                Choice($0, InsightText.days($0.rawValue))
+            }, fullWidth: true, label: tr("insights.reportingPeriod"))
             switch reports[period] ?? .idle {
             case .idle, .loading: skeleton
-            case .failed(let error): ErrorState(error) { Task { await load(again: true) } }
-            case .loaded(let report): if report.isEmpty { empty } else { content(report) }
+            case .failed(let error): ErrorState(error) { Task { await load(period) } }
+            case .loaded(let report): content(report)
             }
         }
         .onvoAnimation(OnvoMotion.fade, value: period)
-        .task(id: period) { await load() }
+        .task(id: period) { await load(period) }
     }
 
-    private func load(again: Bool = false) async {
-        let period = period
-        if !again, reports[period]?.value != nil { return }
+    /// The two requests are independent. Changing a panel never reloads the period.
+    private func load(_ period: CreatorReport.Period) async {
+        async let summary: Void = loadSummary(period)
+        async let detail: Void = loadDetail(period)
+        _ = await (summary, detail)
+    }
+
+    private func loadSummary(_ period: CreatorReport.Period) async {
+        if case .loaded = reports[period] { return }
         reports[period] = .loading
         do {
-            reports[period] = .loaded(try await app.api.build.report(project?.id, period))
+            let response = try await app.api.build.report(project?.id, period)
+            if !Task.isCancelled { reports[period] = .loaded(response) }
         } catch {
-            guard let error = APIError.shown(error) else { return reports[period] = .idle }
-            reports[period] = .failed(error)
+            if !Task.isCancelled { reports[period, default: .idle].finish(.failure(error)) }
+        }
+    }
+
+    private func loadDetail(_ period: CreatorReport.Period) async {
+        if case .loaded = details[period] { return }
+        details[period] = .loading
+        do {
+            let response = try await app.api.build.engagement(project?.id, period)
+            if !Task.isCancelled { details[period] = .loaded(response) }
+        } catch {
+            if !Task.isCancelled { details[period, default: .idle].finish(.failure(error)) }
         }
     }
 
@@ -82,25 +112,87 @@ struct ProjectAnalytics: View {
 
     @ViewBuilder
     private func content(_ report: CreatorReport) -> some View {
-        VStack(spacing: OnvoSpacing.sm) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: OnvoSpacing.sm), GridItem(.flexible())], spacing: OnvoSpacing.sm) {
-                ForEach(Metric.allCases) { tile($0, report) }
+        let state = details[period] ?? .idle
+        let detail = state.value ?? nil
+        if !report.isEmpty || detail?.hasActivity == true {
+            ChipBar(selection: $panel, choices: [
+                Choice(.overview, tr("studio.tab.overview"), icon: .chart),
+                Choice(.audience, tr("compose.visibility"), icon: .people),
+                Choice(.engagement, tr("insights.engagement"), icon: .games),
+                Choice(.discovery, tr("insights.discovery"), icon: .compass),
+            ], label: tr("studio.tab.analytics"))
+            .padding(.horizontal, -OnvoSpacing.page)
+
+            switch panel {
+            case .overview:
+                overview(report)
+                if let detail {
+                    sessions(detail)
+                } else if case .loaded = state, let timing = report.timing, timing.measuredStarts > 0 {
+                    let seconds = Int((Double(timing.measuredSeconds) / Double(timing.measuredStarts)).rounded())
+                    facts("insights.sessionQuality", [("insights.recordedAverage", InsightText.duration(seconds))])
+                }
+                if project == nil, !report.games.isEmpty {
+                    let titles = ProjectBoard.of(app).projects.reduce(into: [String: String]()) { $0[$1.id] = $1.title }
+                    topGames(report.games, titles: titles)
+                }
+            case .audience:
+                if let detail { geography(detail) }
+                audience(report.totals)
+                if let detail { players(detail) }
+                if report.retention.contains(where: { $0.share != nil }) { retention(report) }
+                if let devices = detail?.devices { devicesPanel(devices) }
+            case .engagement:
+                more(report.totals)
+                if let detail { engagement(detail, singleGame: project != nil) }
+                if project != nil { versions(report.versions, releases: detail?.releases ?? []) }
+            case .discovery:
+                if !report.sources.isEmpty { sources(report) }
+                if let detail { discovery(detail) }
+                if !report.campaigns.isEmpty { campaigns(report.campaigns) }
+                if report.sources.isEmpty, detail == nil, report.campaigns.isEmpty, case .loaded = state { empty }
             }
-            chart(report)
+        } else if case .loaded = state {
+            empty
         }
-        audience(report.totals)
-        if report.sources.contains(where: { $0.starts > 0 }) { sources(report) }
-        if report.retention.contains(where: { $0.share != nil }) { retention(report) }
-        more(report.totals)
+        switch state {
+        case .idle, .loading: SkeletonBox(radius: OnvoRadius.card).frame(height: 160).skeleton()
+        case .failed(let error): InlineErrorState(error: error) { Task { await loadDetail(period) } }
+        case .loaded: EmptyView()
+        }
     }
 
-    private func tile(_ item: Metric, _ report: CreatorReport) -> some View {
-        let now = item.value(report.totals), before = item.value(report.previous), isOn = item == metric
+    private func overview(_ report: CreatorReport) -> some View {
+        let selected = metric == .playtime && !report.hasPlaytime ? Metric.plays : metric
+        return VStack(spacing: OnvoSpacing.sm) {
+            InsightRow(label: tr("rooms.playingNow"), value: OnvoFormat.grouped(report.online))
+                .padding(.horizontal, OnvoSpacing.sm)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: OnvoSpacing.sm), GridItem(.flexible())], spacing: OnvoSpacing.sm) {
+                ForEach(Metric.allCases) { tile($0, report, isOn: $0 == selected) }
+            }
+            if let timing = report.timing, report.totals.starts > 0 {
+                HStack {
+                    Text(tr("studio.insights.withTime")).foregroundStyle(OnvoColor.textSecondary)
+                    Spacer()
+                    Text(verbatim: OnvoFormat.leftToRight("\(OnvoFormat.grouped(timing.measuredStarts)) / \(OnvoFormat.grouped(report.totals.starts))"))
+                        .foregroundStyle(OnvoColor.text).monospacedDigit()
+                }
+                .onvoFont(.callout)
+                .padding(.horizontal, OnvoSpacing.sm)
+                .accessibilityElement(children: .combine)
+            }
+            chart(report, metric: selected)
+        }
+    }
+
+    private func tile(_ item: Metric, _ report: CreatorReport, isOn: Bool) -> some View {
+        let now = item.value(report.totals), before = item.value(report.previous)
+        let missing = item == .playtime && !report.hasPlaytime
         return Button { withOnvoAnimation { metric = item } } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(tr(item.key)).onvoFont(.meta).foregroundStyle(OnvoColor.textSecondary).lineLimit(1)
-                Text(verbatim: item.text(now)).onvoFont(.title).foregroundStyle(OnvoColor.text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                InsightChange(now: now, before: before)
+                Text(verbatim: missing ? "—" : item.text(now)).onvoFont(.title).foregroundStyle(OnvoColor.text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                InsightChange(now: now, before: missing ? 0 : before)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
@@ -108,14 +200,15 @@ struct ProjectAnalytics: View {
             .overlay { RoundedRectangle.onvo(OnvoRadius.xl).strokeBorder(isOn ? OnvoColor.ring : .clear, lineWidth: 1.6) }
         }
         .buttonStyle(.pressable)
+        .disabled(missing)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .sensoryFeedback(.selection, trigger: isOn)
     }
 
-    private func chart(_ report: CreatorReport) -> some View {
+    private func chart(_ report: CreatorReport, metric: Metric) -> some View {
         Chart(report.daily) { day in
-            let value = metric == .playtime ? Double(metric.value(day.metrics)) / 60 : Double(metric.value(day.metrics))
+            let value = Double(metric.value(day.metrics))
             AreaMark(x: .value("", day.date, unit: .day), y: .value(tr(metric.key), value))
                 .foregroundStyle(LinearGradient(colors: [OnvoColor.action.opacity(0.5), OnvoColor.action.opacity(0.02)], startPoint: .top, endPoint: .bottom))
                 .interpolationMethod(.monotone)
@@ -130,11 +223,17 @@ struct ProjectAnalytics: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { tick in
                 AxisGridLine().foregroundStyle(OnvoColor.hairline)
-                AxisValueLabel().font(OnvoFont.font(.regular, size: 11)).foregroundStyle(OnvoColor.textTertiary)
+                AxisValueLabel {
+                    if let value = tick.as(Double.self) {
+                        let amount = metric.text(Int(value.rounded()))
+                        Text(verbatim: amount).font(OnvoFont.font(.regular, size: 11)).foregroundStyle(OnvoColor.textTertiary)
+                    }
+                }
             }
         }
+        .environment(\.timeZone, .gmt)
         .frame(height: 200)
         .padding(OnvoSpacing.lg)
         .cardSurface()
@@ -175,24 +274,16 @@ struct ProjectAnalytics: View {
     }
 
     private func sources(_ report: CreatorReport) -> some View {
-        let rows = report.sources.filter { $0.starts > 0 }.sorted { $0.starts > $1.starts }.prefix(6), most = max(rows.first?.starts ?? 1, 1)
+        let choices: [Metric] = report.sources.allSatisfy { $0.players != nil } ? [.plays, .players, .opens] : [.plays, .opens]
+        let selection = choices.contains(sourceMetric) ? sourceMetric : .plays
+        let rows = report.sources.sorted { selection.count($0) > selection.count($1) }
+        let maxValue = rows.first.map(selection.count) ?? 0
         return section(tr("studio.insights.sources")) {
-            ForEach(Array(rows)) { row in
-                VStack(spacing: 7) {
-                    HStack {
-                        Text(verbatim: InsightText.source(row.source)).foregroundStyle(OnvoColor.text)
-                        Spacer()
-                        Text(verbatim: OnvoFormat.compact(row.starts)).foregroundStyle(OnvoColor.textSecondary).monospacedDigit()
-                    }
-                    .onvoFont(.callout)
-                    GeometryReader { space in
-                        Capsule().fill(OnvoColor.fill).overlay(alignment: .leading) {
-                            Capsule().fill(OnvoColor.ring).frame(width: max(space.size.width * CGFloat(row.starts) / CGFloat(most), 6))
-                        }
-                    }
-                    .frame(height: 6)
-                }
-                .accessibilityElement(children: .combine)
+            SegmentedPills(selection: Binding(get: { selection }, set: { sourceMetric = $0 }),
+                           choices: choices.map { Choice($0, tr($0.key)) }, size: .compact,
+                           fullWidth: true, label: tr("studio.insights.sources"))
+            ForEach(rows) { row in
+                InsightBar(label: InsightText.source(row.source), value: selection.count(row), maximum: maxValue)
             }
         }
     }
@@ -204,6 +295,11 @@ struct ProjectAnalytics: View {
                     VStack(spacing: 3) {
                         Text(verbatim: row.share.map(InsightText.percent) ?? "–").onvoFont(.title2).foregroundStyle(OnvoColor.text).monospacedDigit()
                         Text(tr("studio.insights.day", ["number": row.day])).onvoFont(.caption).foregroundStyle(OnvoColor.textSecondary)
+                        if row.cohort > 0 {
+                            Text(verbatim: OnvoFormat.leftToRight("\(InsightText.count(row.retained)) / \(InsightText.count(row.cohort))"))
+                                .onvoFont(.caption).foregroundStyle(OnvoColor.textSecondary).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -216,23 +312,33 @@ struct ProjectAnalytics: View {
     }
 
     private func more(_ totals: CreatorReport.Metrics) -> some View {
-        let rows: [(String, Int)] = [("studio.insights.returning", totals.returning), ("studio.insights.rooms", totals.rooms), ("studio.insights.joins", totals.joins),
-                                     ("studio.insights.saves", totals.saves), ("studio.insights.shares", totals.shares), ("studio.insights.ratings", totals.ratings),
-                                     ("studio.insights.impressions", totals.impressions), ("studio.insights.errors", totals.errors)]
-        return section(tr("studio.insights.habits")) {
-            ForEach(rows, id: \.0) { key, value in
-                HStack {
-                    Text(tr(key)).foregroundStyle(OnvoColor.text)
-                    Spacer()
-                    Text(verbatim: OnvoFormat.compact(value)).foregroundStyle(key.hasSuffix("errors") && value > 0 ? OnvoColor.danger : OnvoColor.textSecondary).monospacedDigit()
-                }
-                .onvoFont(.callout)
-                .accessibilityElement(children: .combine)
-            }
+        facts("studio.insights.habits", [
+            ("studio.insights.returning", InsightText.count(totals.returning)),
+            ("insights.playsPerPlayer", totals.players > 0 ? OnvoFormat.average(Double(totals.starts) / Double(totals.players)) : "—"),
+            ("insights.multiplayerPlays", InsightText.fraction(totals.multiplayer, totals.starts)),
+            ("studio.insights.rooms", InsightText.count(totals.rooms)),
+            ("studio.insights.joins", InsightText.count(totals.joins)),
+            ("studio.insights.saves", InsightText.count(totals.saves)),
+            ("studio.insights.shares", InsightText.count(totals.shares)),
+            ("studio.insights.ratings", InsightText.count(totals.ratings)),
+            ("insights.plusAndCreatorPlayersWho", InsightText.count(totals.memberLikes)),
+            ("studio.insights.impressions", InsightText.count(totals.impressions)),
+            ("studio.insights.errors", InsightText.count(totals.errors)),
+        ])
+    }
+
+    func emptyBreakdown(_ title: String, _ key: String) -> some View {
+        section(tr(title)) { InsightNote(key) }
+    }
+
+    func facts(_ key: String, _ rows: [(String, String)], note: String? = nil) -> some View {
+        section(tr(key)) {
+            InsightFacts(rows: rows)
+            if let note { InsightNote(note) }
         }
     }
 
-    private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+    func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: OnvoSpacing.md) {
             SectionHeader(title)
             VStack(alignment: .leading, spacing: 14) { content() }
@@ -266,14 +372,14 @@ private struct InsightChange: View {
 }
 
 @MainActor
-private enum InsightText {
+enum InsightText {
     private static var locale: Locale { AppLocale.current.format() }
 
-    static func percent(_ share: Double) -> String { share.formatted(.percent.precision(.fractionLength(0)).locale(locale)) }
+    static func percent(_ share: Double) -> String { share.formatted(.percent.precision(.fractionLength(0...1)).locale(locale)) }
 
     static func duration(_ seconds: Int) -> String {
         let hours = Double(seconds) / 3600
-        let allowed: Set<Duration.UnitsFormatStyle.Unit> = hours >= 1 ? [.hours] : seconds >= 60 ? [.minutes] : [.seconds]
+        let allowed: Set<Duration.UnitsFormatStyle.Unit> = hours >= 1 ? [.hours, .minutes] : seconds >= 60 ? [.minutes, .seconds] : [.seconds]
         return Duration.seconds(seconds).formatted(.units(allowed: allowed, width: .narrow, fractionalPart: .hide).locale(locale))
     }
 
@@ -298,7 +404,9 @@ private enum InsightText {
         case "profile": tr("studio.insights.from.profile")
         case "link": tr("studio.insights.from.link")
         case "external": tr("studio.insights.from.external")
-        default: tr("studio.insights.from.direct")
+        case "direct": tr("studio.insights.from.direct")
+        case "recommended": tr("feed.home.forYou")
+        default: tr("insights.unattributed")
         }
     }
 }

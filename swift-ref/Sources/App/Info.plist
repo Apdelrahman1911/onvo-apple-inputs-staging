@@ -115,6 +115,8 @@
 	</array>
 	<key>NSUserTrackingUsageDescription</key>
 	<string>ONVO uses your device identifier to measure ad performance and personalize the content and promotions you see.</string>
+	<key>ONVO_ANALYTICS_V2</key>
+	<string>$(ONVO_ANALYTICS_V2)</string>
 	<key>ONVO_API_BASE_URL</key>
 	<string>$(ONVO_API_BASE_URL)</string>
 	<key>ONVO_FB_APP_ID</key>

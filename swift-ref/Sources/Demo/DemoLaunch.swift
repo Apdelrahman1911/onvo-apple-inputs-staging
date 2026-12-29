@@ -8,10 +8,11 @@ import UIKit
 enum DemoLaunch {
     static func show(in app: AppModel) async {
         let plays = DemoMode.link?.path.hasSuffix("/play") == true
-        guard DemoMode.sheet != nil || DemoMode.room != nil || DemoMode.build != nil || plays else { return }
+        guard DemoMode.sheet != nil || DemoMode.room != nil || DemoMode.build != nil || DemoMode.tab != nil || plays else { return }
         guard await until({ app.router.isReady }) else { return }
         // The first screen is drawn, and a link has pushed its page.
         try? await Task.sleep(for: .milliseconds(700))
+        if let tab = DemoMode.tab.flatMap(AppTab.init(rawValue:)) { app.router.open(nil, in: tab) }
         if let room = DemoMode.room {
             await play(room, in: app)
         } else if let build = DemoMode.build {
@@ -76,6 +77,8 @@ enum DemoLaunch {
             app.session.membership.welcome = DemoMode.plan == .free ? .creator : .plus
             next = .membership(nil)
         }
+        // Plans open without an account too.
+        if case .membership = next { return app.router.present(next) }
         app.router.asMember(.general) { app.router.present(next) }
     }
 

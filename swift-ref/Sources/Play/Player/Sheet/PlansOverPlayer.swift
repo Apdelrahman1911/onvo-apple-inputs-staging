@@ -18,7 +18,7 @@ private struct PlansOverPlayer: ViewModifier {
         content
             .onChange(of: isPresented) { _, wants in
                 guard wants else { return isShown = false }
-                // A guest signs in first, and with another account the game starts over anyway.
+                // With another account the game starts over, so a guest sees them outside of it.
                 if links?.session.hasAccount == true {
                     isShown = true
                 } else {

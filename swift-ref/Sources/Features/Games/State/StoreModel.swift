@@ -10,14 +10,16 @@ final class StoreModel {
     let grid: GameListModel
     let rated: GameShelf
     let genres: GenreShelfModel
-    /// The newest games while the grid shows something else.
+    private let banners: GameShelf?
+    /// Older servers use the newest games while the grid shows something else.
     private let newest: GameShelf
 
     init(grid: GameListModel, rated: PageSource<Game>, newest: PageSource<Game>,
-         genres: GenreShelfModel.Source = .missing) {
+         genres: GenreShelfModel.Source = .missing, featured: PageSource<Game>? = nil) {
         self.grid = grid
         self.rated = GameShelf(rated)
         self.newest = GameShelf(newest)
+        self.banners = featured.map(GameShelf.init)
         self.genres = GenreShelfModel(genres)
         grid.willChange = { [weak self] in self?.keepNewest() }
     }
@@ -26,14 +28,17 @@ final class StoreModel {
         var byRating = GameQuery()
         byRating.sort = .rating
         self.init(grid: GameListModel(.store, api: api),
-                  rated: api.games.source(byRating), newest: api.games.source(), genres: api.games.shelves)
+                  rated: api.games.source(byRating), newest: api.games.source(),
+                  genres: api.games.shelves, featured: api.games.featured)
     }
 
     // MARK: Shelves
 
-    /// The first games of the unfiltered newest list. They stay when a genre is chosen. A poster
-    /// is all picture, so games without one wait for the list below, unless there are no others.
+    /// Keep the server's manual and trending order, independent of the selected genre.
     func featured(where isShown: (Game) -> Bool) -> [Game] {
+        if let banners, !banners.isUnavailable {
+            return Array(banners.games.filter(isShown).prefix(Self.featuredCount))
+        }
         let rows = showsNewest ? grid.list.items : newest.games
         let games = rows.filter(isShown)
         let posters = games.filter { $0.cover?.isEmpty == false }
@@ -88,19 +93,23 @@ final class StoreModel {
     func open(now: Date = Date()) async {
         let isOld = grid.isOld(now)
         let readsRated = isOld || !rated.isSettled
+        let readsBanners = isOld || banners?.isSettled == false
         let readsGenres = isOld || !genres.isSettled
+        async let banners: Void? = readsBanners ? self.banners?.load() : nil
         async let grid: Void = grid.open(now: now)
         async let rated: Void = readsRated ? self.rated.load() : ()
         async let genres: Void = readsGenres ? loadGenres() : ()
-        _ = await (grid, rated, genres)
+        _ = await (grid, rated, genres, banners)
     }
 
     func refresh() async {
+        let needsNewest = !showsNewest && banners?.isUnavailable != false
         async let grid: Void = grid.refresh()
         async let rated: Void = self.rated.load()
-        async let newest: Void = showsNewest ? () : self.newest.load()
+        async let banners: Void? = self.banners?.load()
+        async let newest: Void = needsNewest ? self.newest.load() : ()
         async let genres: Void = loadGenres()
-        _ = await (grid, rated, newest, genres)
+        _ = await (grid, rated, newest, genres, banners)
     }
 
     private func loadGenres() async {

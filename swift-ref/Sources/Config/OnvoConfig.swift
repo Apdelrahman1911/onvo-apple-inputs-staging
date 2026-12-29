@@ -10,6 +10,10 @@ enum OnvoConfig {
     /// setting), and every request follows.
     static let apiBaseURL = address("ONVO_API_BASE_URL") ?? URL(string: "https://api.onvo.me/v3")!
 
+    /// Deployment opt-in. Builds without this setting keep the existing member-only play counter.
+    static let activityV2 = (Bundle.main.object(forInfoDictionaryKey: "ONVO_ANALYTICS_V2") as? String) == "1"
+        && !DemoMode.isActive
+
     /// Public web origin (for share links, deep-link parity, OAuth callbacks, published games).
     /// `ONVO_WEB_BASE_URL` replaces it, so that a test build never reaches the live site.
     static let webBaseURL = address("ONVO_WEB_BASE_URL") ?? URL(string: "https://onvo.me")!

@@ -61,7 +61,9 @@ struct ServerMessages: ViewModifier {
         guard scenePhase == .active, isFree else { return nil }
         if !shown.contains(.page), page?.address != nil { return .page }
         if !shown.contains(.dialog), model.status?.dialog != nil { return .dialog }
-        if !shown.contains(.details), model.isMember, model.status?.user.profileSetupRequired == true { return .details }
+        if !shown.contains(.details), model.isMember, model.status?.user.profileSetupRequired == true,
+           // Whoever paid without an account is not asked about themselves. The details wait in the settings.
+           !model.needsLogin { return .details }
         return nil
     }
 

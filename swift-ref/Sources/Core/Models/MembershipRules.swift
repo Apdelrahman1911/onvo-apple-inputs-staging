@@ -6,7 +6,8 @@ struct AppleReceipt: Equatable, Sendable {
     enum Store: Sendable { case production, sandbox, xcode }
     let id: UInt64
     let plan: MembershipPlan
-    /// `appAccountToken`: the ONVO member who bought it. Nil on purchases from very old builds.
+    /// `appAccountToken`: the ONVO member who bought it, or a token that names nobody, see
+    /// `MembershipMath.guestToken`. Nil on purchases from very old builds.
     let buyer: UUID?
     let expires: Date?
     /// Refunded, revoked, or replaced by an upgrade.
@@ -37,13 +38,16 @@ enum MembershipRules {
         case otherAccountBefore
     }
 
-    /// `status` must be fresh. `history` is every transaction of our products in `Transaction.all`.
+    /// - Parameters:
+    ///   - status: must be fresh.
+    ///   - history: every transaction of our products in `Transaction.all`.
+    ///   - guestOwner: the member who took over what was bought on this device without an account, if one did.
     static func gate(_ plan: MembershipPlan, status: MembershipStatus, history: [AppleReceipt],
-                     member: UUID, now: Date = Date()) -> Gate {
+                     member: UUID, guestOwner: UUID? = nil, now: Date = Date()) -> Gate {
         if let tier = status.tier {
             guard tier == .plus, plan.tier == .creator else { return .alreadyMember }
             guard status.provider == "apple" else { return .webPlan(until: status.currentPeriodEnd) }
-        } else if history.contains(where: { $0.isCurrent(at: now) && $0.buyer == member }) {
+        } else if history.contains(where: { $0.isCurrent(at: now) && ($0.buyer == member || MembershipMath.isGuest($0.buyer)) }) {
             return .link
         }
         guard status.sellablePlans.contains(plan) else { return .unavailable }
@@ -51,7 +55,10 @@ enum MembershipRules {
             if checkout.blocksPurchase { return .webPayment }
             if checkout.state == "open" { return checkout.order.map(Gate.cancelOrder) ?? .webPayment }
         }
-        let others = history.filter { $0.buyer != nil && $0.buyer != member }
+        let others = history.filter {
+            if MembershipMath.isGuest($0.buyer) { return guestOwner != nil && guestOwner != member }
+            return $0.buyer != nil && $0.buyer != member
+        }
         if others.contains(where: { $0.isCurrent(at: now) }) { return .otherAccount }
         return others.isEmpty || status.appleRelink ? .buy : .otherAccountBefore
     }
@@ -71,7 +78,8 @@ enum MembershipRules {
                          member: UUID, now: Date = Date()) -> Handling {
         // Posting an ended period makes the server revoke the plan, so it never leaves the device.
         guard receipt.isCurrent(at: now), let expires = receipt.expires else { return .finish }
-        if let buyer = receipt.buyer, buyer != member { return .leave }
+        // What somebody bought before they had an account comes along with them.
+        if let buyer = receipt.buyer, buyer != member, !MembershipMath.isGuest(buyer) { return .leave }
         if accepted.contains(receipt.id) { return .finish }
         if let status, status.plusActive, status.provider == "apple", status.plan == receipt.plan,
            let end = status.currentPeriodEnd, end.addingTimeInterval(1) >= expires { return .finish }

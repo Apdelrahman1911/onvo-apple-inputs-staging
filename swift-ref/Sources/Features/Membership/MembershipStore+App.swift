@@ -1,9 +1,14 @@
 import SwiftUI
 
 extension MembershipStore {
-    /// The start for the signed-in member, with everything that has to follow a changed plan.
+    /// The start for whoever is here, with everything that has to follow a changed plan.
     func start(for app: AppModel) async {
-        guard app.isMember, let user = app.status?.user else { return }
+        // On a start without a network somebody is signed in, and the app does not know who yet.
+        guard app.isMember else {
+            openAccount = { [weak app] in await app?.openAccount(of: $0) ?? .later }
+            return await startAsGuest()
+        }
+        guard let user = app.status?.user else { return }
         await start(account: user.id, hasPlus: user.plusActive) { [weak app] in
             await app?.refreshStatus()
             await app?.session.settings.load()

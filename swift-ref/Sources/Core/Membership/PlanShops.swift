@@ -40,11 +40,23 @@ final class DemoShop: PlanShop {
     }
 
     func history() async -> [AppleReceipt] { [] }
-    func open() async -> [PlanPurchase] { [] }
+    func open() async -> [PlanPurchase] { paid.map { [$0] } ?? [] }
     func updates() -> AsyncStream<PlanPurchase> { AsyncStream { _ in } }
     func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
-    func renewal(of member: UUID) async -> PlanRenewal? { nil }
-    func buy(_ plan: MembershipPlan, for member: UUID) async throws -> PurchaseOutcome { .cancelled }
+    func renewal(of member: UUID?) async -> PlanRenewal? {
+        paid.map { PlanRenewal(plan: $0.receipt.plan, renews: true, next: nil, trouble: nil, transaction: 1) }
+    }
+    /// A guest can go all the way. For a member the recorded server knows no purchase.
+    func buy(_ plan: MembershipPlan, for member: UUID) async throws -> PurchaseOutcome {
+        guard MembershipMath.isGuest(member) else { return .cancelled }
+        try? await Task.sleep(for: .seconds(1))
+        let end = Calendar.current.date(byAdding: plan.period == .annual ? .year : .month, value: 1, to: Date())
+        let bought = PlanPurchase(receipt: AppleReceipt(id: 1, plan: plan, buyer: member, expires: end, ended: false, store: .xcode), signed: "demo") {}
+        paid = bought
+        return .paid(bought)
+    }
+
+    private var paid: PlanPurchase?
     func sync() async throws {}
     func manage() async throws {}
     func refund(_ transaction: UInt64) async throws {}

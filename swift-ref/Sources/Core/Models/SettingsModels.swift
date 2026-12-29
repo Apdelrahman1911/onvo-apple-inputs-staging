@@ -140,7 +140,7 @@ extension SettingsInfo.User: Decodable {
         header = c.read(.profileHeader, or: .game)
         headerUrl = c.readText(.headerUrl)
         smallAvatar = c.read(.smallAvatar, or: false)
-        showCountry = c.read(.showCountry, or: true)
+        showCountry = c.read(.showCountry, or: false)
         showRoom = c.read(.showRoom, or: false)
         createdAt = c.read(.createdAt)
     }
