@@ -188,7 +188,7 @@ extension AppLink {
     /// Names that belong to the site. A member can not have them.
     private static let reserved: Set<String> = Set("""
         _next about api app ar art ask assets authorize blog bookmarks dashboard dashboard-preview design discover docs \
-        docs-raw en features film flags fonts forgot-password game games home icons id inbox join library licenses login \
+        docs-raw en events features film flags fonts forgot-password game games home icons id inbox join library licenses login \
         logout my-games notifications oauth oauth-callback people posts pricing privacy profile providers reset-password \
         rooms safety search settings share showcase signup snap-redirect social stills studio terms thread timeline ui v3 \
         verify-code verify-email

@@ -21,6 +21,10 @@ on:
         description: Skip pre-run live QA reset (if already reset externally)
         required: false
         default: "false"
+      perf_bench:
+        description: Run controlled S1-S5 resource & frame telemetry benchmark
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -36,8 +40,11 @@ jobs:
       ONVO_RUNNER_ROLE: swift-ios-ref
       ONVO_DEVICE: onvo-sim
       ONVO_APP: me.onvo.ONVO
-      ONVO_E2E_MODE: ${{ inputs.e2e_mode || 'live' }}
+      ONVO_E2E_MODE: ${{ (inputs.e2e_mode == 'perf' && 'live') || inputs.e2e_mode || 'live' }}
       ONVO_E2E_DEMO: "0"
+      ONVO_PERF_BENCH: ${{ (inputs.perf_bench == 'true' || inputs.e2e_mode == 'perf') && '1' || '0' }}
+      ONVO_PERF_TELEMETRY: ${{ (inputs.perf_bench == 'true' || inputs.e2e_mode == 'perf') && '1' || '0' }}
+      ONVO_X86SIM_OSLOG: "1"
       X86SIM_DATA: /mnt/x86sim/data
       X86SIM_CACHE: /mnt/x86sim/cache
       X86SIM_APPLESIM: /mnt/x86sim/data/applesim
@@ -172,6 +179,35 @@ jobs:
           x86sim --phone "$ONVO_DEVICE" logs "$ONVO_APP" --lines 120 | tail -n 120
           x86sim --phone "$ONVO_DEVICE" screenshot "$ONVO_WORK/screenshots/99-failure-state.png" || true
 
+      - name: Aggregate Swift iOS performance telemetry (if perf_bench=true)
+        if: always() && inputs.build_only != 'true' && env.ONVO_PERF_BENCH == '1' && env.ONVO_WORK != ''
+        run: |
+          set +e
+          bundle="$RUNNER_TEMP/ios-build/ONVO.app"
+          python3 - "$bundle" "$ONVO_WORK/bundle_stats.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          b = Path(sys.argv[1])
+          def dir_size(p: Path) -> int:
+              if not p.exists(): return 0
+              if p.is_file(): return p.stat().st_size
+              return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+          stats = {
+              "total_bytes": dir_size(b),
+              "macho_bytes": dir_size(b / "ONVO"),
+              "assets_car_bytes": dir_size(b / "Assets.car"),
+              "compose_resources_bytes": dir_size(b / "compose-resources"),
+              "localization_bytes": dir_size(b / "Localization"),
+          }
+          Path(sys.argv[2]).write_text(json.dumps(stats, indent=2), encoding="utf-8")
+          PY
+          jsonl=$(find "$X86SIM_DATA" /tmp -name "onvo_perf_telemetry.jsonl" -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)
+          if [[ -n "$jsonl" && -f "$jsonl" ]]; then
+            cp "$jsonl" "$ONVO_WORK/onvo_perf_telemetry.jsonl"
+          fi
+          x86sim --phone "$ONVO_DEVICE" logs "$ONVO_APP" --lines 50000 > "$ONVO_WORK/ios_oslog.txt" 2>/dev/null || true
+          python3 -m e2e.perf_aggregate "$ONVO_WORK" "$ONVO_WORK/onvo_perf_telemetry.jsonl" "$ONVO_WORK/ios_oslog.txt"
+
       - name: Validate E2E outcome
         if: always() && inputs.build_only != 'true' && steps.client.outcome == 'success'
         run: python3 -m e2e.check_result
@@ -195,6 +231,10 @@ jobs:
             ${{ env.ONVO_WORK }}/evidence.json
             ${{ env.ONVO_WORK }}/junit.xml
             ${{ env.ONVO_WORK }}/diagnostic.txt
+            ${{ env.ONVO_WORK }}/perf_summary.json
+            ${{ env.ONVO_WORK }}/perf_windows.json
+            ${{ env.ONVO_WORK }}/bundle_stats.json
+            ${{ env.ONVO_WORK }}/onvo_perf_telemetry.jsonl
           if-no-files-found: ignore
           retention-days: 7
 

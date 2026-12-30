@@ -6,7 +6,10 @@ struct OnvoApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
-    init() { Chrome.apply() }
+    init() {
+        PerfTelemetryProbe.startIfEnabled()
+        Chrome.apply()
+    }
 
     var body: some Scene {
         WindowGroup {
